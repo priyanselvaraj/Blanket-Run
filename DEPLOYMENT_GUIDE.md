@@ -40,7 +40,7 @@ sam validate -t infra/template.yaml --region ap-south-1
 sam build -t infra/template.yaml
 
 # 2. Deploy stack (creates BlanketRunTable, HTTP API, and 7 Lambda functions)
-sam deploy --guided -t infra/template.yaml --parameter-overrides AllowedOrigin="https://<your-frontend-domain>"
+sam deploy --guided -t infra/template.yaml --parameter-overrides AllowedOrigin="https://<your-frontend-domain>" RequireVerifiedAuth="true" AuthSecret="<your-32-plus-char-secret>"
 
 # 3. Seed hubs, shelters, donations, requests & logs
 $env:AWS_REGION="ap-south-1"

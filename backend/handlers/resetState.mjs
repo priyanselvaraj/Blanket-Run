@@ -2,7 +2,9 @@ import { DeleteCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import {
   buildLogItem,
   ddb,
+  getActorContext,
   json,
+  logLambda,
   parseBody,
   scanTable,
   TABLE_NAME,
@@ -11,6 +13,18 @@ import {
 import { buildSeedItems } from "./_seedData.mjs";
 
 export const handler = withCors(async (event) => {
+  const actorCtx = getActorContext(event);
+  if (process.env.REQUIRE_VERIFIED_AUTH === "true") {
+    if (!actorCtx.verified) {
+      return json(401, { error: "Authentication required." });
+    }
+    if (actorCtx.role !== "coordinator" && actorCtx.role !== "admin") {
+      return json(403, { error: "Coordinator or Admin role required." });
+    }
+  } else if (actorCtx.verified && actorCtx.role === "volunteer") {
+    return json(403, { error: "Coordinator or Admin role required." });
+  }
+
   let body = {};
   if (event?.body) {
     try {
@@ -24,11 +38,17 @@ export const handler = withCors(async (event) => {
 
   try {
     const existingItems = await scanTable();
-    const { hubs, requests, logs } = buildSeedItems();
+    const { hubs, shelters, donations, requests, logs } = buildSeedItems();
 
-    // Remove existing REQ# (and optionally LOG#) items before restoring seed state
+    // Remove existing REQ#, SHELTER#, DONATION# (and optionally LOG#) items before restoring seed state
     const toDelete = existingItems.filter((item) => {
-      if (item.PK?.startsWith("REQ#")) return true;
+      if (
+        item.PK?.startsWith("REQ#") ||
+        item.PK?.startsWith("SHELTER#") ||
+        item.PK?.startsWith("DONATION#")
+      ) {
+        return true;
+      }
       if (wipeLogs && item.PK?.startsWith("LOG#")) return true;
       return false;
     });
@@ -44,7 +64,8 @@ export const handler = withCors(async (event) => {
       )
     );
 
-    const toPut = wipeLogs ? [...hubs, ...requests, ...logs] : [...hubs, ...requests];
+    const baseRestore = [...hubs, ...shelters, ...donations, ...requests];
+    const toPut = wipeLogs ? [...baseRestore, ...logs] : baseRestore;
     await Promise.all(
       toPut.map((Item) =>
         ddb.send(
@@ -61,10 +82,10 @@ export const handler = withCors(async (event) => {
         TableName: TABLE_NAME,
         Item: buildLogItem({
           type: "SYSTEM_RESET",
-          actor: "System",
+          actor: actorCtx.actorId || "System",
           message: wipeLogs
-            ? "Reset hubs, requests, and activity logs to seed state"
-            : "Restored hubs and requests to seed state (LOG# history preserved)",
+            ? "Reset hubs, shelters, donations, requests, and activity logs to seed state"
+            : "Restored hubs, shelters, donations, and requests to seed state (LOG# history preserved)",
         }),
       })
     );
@@ -72,11 +93,15 @@ export const handler = withCors(async (event) => {
     return json(200, {
       ok: true,
       restoredHubs: hubs.length,
+      restoredShelters: shelters.length,
+      restoredDonations: donations.length,
       restoredRequests: requests.length,
       logsPreserved: !wipeLogs,
     });
   } catch (error) {
-    console.error("resetState error:", error);
+    logLambda("ERROR", "resetState_failed", {
+      message: error instanceof Error ? error.message : "unknown",
+    });
     return json(500, { error: "Failed to reset BlanketRunTable state." });
   }
 });

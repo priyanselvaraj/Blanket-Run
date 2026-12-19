@@ -344,4 +344,40 @@ describe("Blanket Run atomic lock, RBAC, shelters, inventory & analytics", () =>
       process.env.NEXT_PUBLIC_COGNITO_USER_POOL_ID = prevPool;
     }
   });
+
+  it("enforces horizontal ownership on delivery completion and strict AWS mode separation", async () => {
+    const { isMockMode } = await import("../lib/store");
+    const { ConfigError } = await import("../lib/errors");
+
+    // Non-owner volunteer cannot cancel or mark Aarav Sharma's claimed pickup delivered
+    assert.throws(
+      () => cancelMockClaim("del-103", "Someone Else", false),
+      (err: unknown) => err instanceof ForbiddenError
+    );
+    assert.throws(
+      () => markMockDelivered("del-103", "Someone Else", false),
+      (err: unknown) => err instanceof ConflictError
+    );
+
+    // Owner or privileged coordinator can complete it
+    const completed = markMockDelivered("del-103", "Aarav Sharma", false);
+    assert.equal(
+      completed.deliveries.find((d) => d.id === "del-103")?.status,
+      "DELIVERED"
+    );
+
+    // Strict mode separation: APP_MODE=aws disables mock mode and throws ConfigError when reset or DynamoDB is called without AWS creds
+    const prevAppMode = process.env.APP_MODE;
+    try {
+      process.env.APP_MODE = "aws";
+      assert.equal(isMockMode(), false);
+      const { resetDemoState } = await import("../lib/store");
+      await assert.rejects(
+        () => resetDemoState(false),
+        (err: unknown) => err instanceof ConfigError
+      );
+    } finally {
+      process.env.APP_MODE = prevAppMode;
+    }
+  });
 });

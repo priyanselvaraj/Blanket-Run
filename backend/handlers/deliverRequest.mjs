@@ -2,8 +2,10 @@ import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import {
   buildLogItem,
   ddb,
+  getActorContext,
   isConditionalFailure,
   json,
+  logLambda,
   parseBody,
   TABLE_NAME,
   withCors,
@@ -13,6 +15,11 @@ export const handler = withCors(async (event) => {
   const reqId = event?.pathParameters?.reqId;
   if (!reqId) {
     return json(400, { error: "Missing reqId path parameter." });
+  }
+
+  const actorCtx = getActorContext(event);
+  if (process.env.REQUIRE_VERIFIED_AUTH === "true" && !actorCtx.verified) {
+    return json(401, { error: "Authentication required." });
   }
 
   let body = {};
@@ -35,9 +42,18 @@ export const handler = withCors(async (event) => {
     return json(404, { error: `Request '${reqId}' not found.` });
   }
 
-  const claimedBy = String(
-    body.claimedBy || body.volunteerId || reqItem.claimedBy || ""
-  ).trim();
+  const isPrivileged =
+    actorCtx.role === "coordinator" || actorCtx.role === "admin";
+  const claimedBy =
+    actorCtx.verified && !isPrivileged
+      ? actorCtx.actorId
+      : String(
+          body.claimedBy ||
+            body.volunteerId ||
+            reqItem.claimedBy ||
+            actorCtx.actorId ||
+            ""
+        ).trim();
   if (!claimedBy) {
     return json(400, {
       error: "claimedBy (or volunteerId) is required to mark delivered.",
@@ -115,7 +131,9 @@ export const handler = withCors(async (event) => {
         claimedBy: latest.claimedBy || null,
       });
     }
-    console.error("deliverRequest error:", err);
+    logLambda("ERROR", "deliverRequest_failed", {
+      message: err instanceof Error ? err.message : "unknown",
+    });
     return json(500, { error: "Failed to complete delivery." });
   }
 });

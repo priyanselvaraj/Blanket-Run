@@ -123,6 +123,14 @@ export const handler = withCors(async (event) => {
                 area,
                 capacity,
                 notes: body.notes ? String(body.notes).trim() : undefined,
+                lat:
+                  typeof body.lat === "number" && Number.isFinite(body.lat)
+                    ? body.lat
+                    : undefined,
+                lng:
+                  typeof body.lng === "number" && Number.isFinite(body.lng)
+                    ? body.lng
+                    : undefined,
                 createdAt: now,
                 updatedAt: now,
               },

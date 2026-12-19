@@ -28,7 +28,6 @@ export interface PublicUser {
 }
 
 declare global {
-  // eslint-disable-next-line no-var
   var __blanketRunUsers: Map<string, StoredUser> | undefined;
 }
 

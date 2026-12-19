@@ -6,8 +6,10 @@ import {
 import {
   buildLogItem,
   ddb,
+  getActorContext,
   isConditionalFailure,
   json,
+  logLambda,
   parseBody,
   TABLE_NAME,
   withCors,
@@ -19,6 +21,11 @@ export const handler = withCors(async (event) => {
     return json(400, { error: "Missing reqId path parameter." });
   }
 
+  const actorCtx = getActorContext(event);
+  if (process.env.REQUIRE_VERIFIED_AUTH === "true" && !actorCtx.verified) {
+    return json(401, { error: "Authentication required." });
+  }
+
   let body;
   try {
     body = parseBody(event);
@@ -26,7 +33,14 @@ export const handler = withCors(async (event) => {
     return json(400, { error: "Invalid JSON request body." });
   }
 
-  const volunteerId = String(body.volunteerId || body.volunteerName || "").trim();
+  const isPrivileged =
+    actorCtx.role === "coordinator" || actorCtx.role === "admin";
+  const volunteerId =
+    process.env.REQUIRE_VERIFIED_AUTH === "true" && !isPrivileged
+      ? actorCtx.actorId
+      : String(
+          body.volunteerId || body.volunteerName || actorCtx.actorId || ""
+        ).trim();
   const idempotencyKey =
     (body.idempotencyKey ||
       event?.headers?.["x-idempotency-key"] ||
@@ -177,7 +191,9 @@ export const handler = withCors(async (event) => {
           })
         );
       } catch (logErr) {
-        console.warn("Failed to append conflict log:", logErr);
+        logLambda("WARN", "conflict_log_append_failed", {
+          message: logErr instanceof Error ? logErr.message : "unknown",
+        });
       }
 
       return json(409, {
@@ -188,7 +204,9 @@ export const handler = withCors(async (event) => {
       });
     }
 
-    console.error("claimRequest error:", err);
+    logLambda("ERROR", "claimRequest_failed", {
+      message: err instanceof Error ? err.message : "unknown",
+    });
     return json(500, { error: "Failed to claim request." });
   }
 });

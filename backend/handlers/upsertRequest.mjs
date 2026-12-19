@@ -6,6 +6,7 @@ import {
   getActorContext,
   isConditionalFailure,
   json,
+  logLambda,
   parseBody,
   TABLE_NAME,
   withCors,
@@ -88,7 +89,10 @@ export const handler = withCors(async (event) => {
                 TableName: TABLE_NAME,
                 Item: buildLogItem({
                   type: "REQUEST_CANCELLED",
-                  actor: event?.queryStringParameters?.actor || "Shelter Coordinator",
+                  actor:
+                    actorCtx.actorId ||
+                    event?.queryStringParameters?.actor ||
+                    "Shelter Coordinator",
                   reqId: pathReqId,
                   hubId: existing.hubId,
                   message: `Cancelled open request for ${existing.quantity} ${existing.itemType} to ${existing.shelterName}`,
@@ -107,7 +111,9 @@ export const handler = withCors(async (event) => {
           message: "Cannot cancel request — it was already claimed.",
         });
       }
-      console.error("deleteRequest error:", err);
+      logLambda("ERROR", "deleteRequest_failed", {
+        message: err instanceof Error ? err.message : "unknown",
+      });
       return json(500, { error: "Failed to cancel request." });
     }
   }
@@ -222,7 +228,9 @@ export const handler = withCors(async (event) => {
       );
       return json(201, { request: item });
     } catch (err) {
-      console.error("createRequest error:", err);
+      logLambda("ERROR", "createRequest_failed", {
+        message: err instanceof Error ? err.message : "unknown",
+      });
       return json(500, { error: "Failed to create request." });
     }
   }
@@ -439,7 +447,9 @@ export const handler = withCors(async (event) => {
         message: "Request version or hub stock changed concurrently — refreshed.",
       });
     }
-    console.error("updateRequest error:", err);
+    logLambda("ERROR", "updateRequest_failed", {
+      message: err instanceof Error ? err.message : "unknown",
+    });
     return json(500, { error: "Failed to update request." });
   }
 });

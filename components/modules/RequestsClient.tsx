@@ -34,6 +34,7 @@ export function RequestsClient({
   const [query, setQuery] = useState("");
   const [claimTarget, setClaimTarget] = useState<Delivery | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
 
   return (
     <ModulePageShell
@@ -209,16 +210,38 @@ export function RequestsClient({
                           >
                             <HandHeart className="h-3.5 w-3.5" /> Claim Pickup
                           </button>
-                          {canCancelOpen && (
-                            <button
-                              type="button"
-                              onClick={() => handleCancelOpen(del.id)}
-                              disabled={busyId === del.id}
-                              className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" /> Cancel
-                            </button>
-                          )}
+                          {canCancelOpen &&
+                            (confirmCancelId === del.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmCancelId(null);
+                                    handleCancelOpen(del.id);
+                                  }}
+                                  disabled={busyId === del.id}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700"
+                                >
+                                  Confirm Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmCancelId(null)}
+                                  className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                                >
+                                  Keep
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmCancelId(del.id)}
+                                disabled={busyId === del.id}
+                                className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Cancel
+                              </button>
+                            ))}
                         </>
                       )}
 

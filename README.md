@@ -94,6 +94,7 @@ No live AWS deployment has been executed in this repository yet because AWS cred
 ## 14. Testing
 
 ```bash
+npm run lint
 npm test
 npm run typecheck
 npm run build
@@ -101,7 +102,7 @@ sam validate -t infra/template.yaml --region ap-south-1
 node scripts/race-test.mjs
 ```
 
-See [TEST_REPORT.md](TEST_REPORT.md), [AUDIT_REPORT.md](AUDIT_REPORT.md), and [SECURITY_REPORT.md](SECURITY_REPORT.md).
+See [FINAL_AUDIT_REPORT.md](FINAL_AUDIT_REPORT.md), [TEST_REPORT.md](TEST_REPORT.md), [AUDIT_REPORT.md](AUDIT_REPORT.md), and [SECURITY_REPORT.md](SECURITY_REPORT.md).
 
 ## 15. Future Improvements
 - Live Cognito JWKS verification and AWS WAF rate-based rules in front of API Gateway.

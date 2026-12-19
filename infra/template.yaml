@@ -11,6 +11,18 @@ Parameters:
     Type: String
     Default: ""
     Description: Production frontend origin (NEXT_PUBLIC_ALLOWED_ORIGIN, e.g. https://main.d1234.amplifyapp.com)
+  RequireVerifiedAuth:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: Enforce verified JWT/HMAC session authentication on Lambda mutation endpoints
+  AuthSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: HMAC signing secret matching AUTH_SECRET when using Next.js signed Bearer tokens
 
 Conditions:
   HasAllowedOrigin: !Not [!Equals [!Ref AllowedOrigin, ""]]
@@ -26,6 +38,8 @@ Globals:
       Variables:
         TABLE_NAME: !Ref BlanketRunTable
         NEXT_PUBLIC_ALLOWED_ORIGIN: !Ref AllowedOrigin
+        REQUIRE_VERIFIED_AUTH: !Ref RequireVerifiedAuth
+        AUTH_SECRET: !Ref AuthSecret
 
 Resources:
   BlanketRunHttpApi:

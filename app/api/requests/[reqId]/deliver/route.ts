@@ -13,11 +13,11 @@ export async function POST(
     const claims = requireRole(request, ["volunteer", "coordinator", "admin"]);
     const { reqId } = await context.params;
     const body = await request.json().catch(() => ({}));
-    const claimedBy = String(
-      body.claimedBy || body.volunteerId || claims.name || ""
-    );
     const isPrivileged =
       claims.role === "coordinator" || claims.role === "admin";
+    const claimedBy = isPrivileged
+      ? String(body.claimedBy || body.volunteerId || claims.name || "").trim()
+      : claims.name;
     const state = await completeDelivery(reqId, claimedBy, isPrivileged);
     return NextResponse.json(state);
   } catch (error) {

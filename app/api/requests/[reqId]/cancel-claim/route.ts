@@ -13,9 +13,11 @@ export async function POST(
     const claims = requireRole(request, ["volunteer", "coordinator", "admin"]);
     const { reqId } = await context.params;
     const body = await request.json().catch(() => ({}));
-    const actorName = String(body.actorName || claims.name || "");
     const isPrivileged =
       claims.role === "coordinator" || claims.role === "admin";
+    const actorName = isPrivileged
+      ? String(body.actorName || claims.name || "").trim()
+      : claims.name;
     const state = await cancelClaimedPickup(reqId, actorName, isPrivileged);
     return NextResponse.json(state);
   } catch (error) {

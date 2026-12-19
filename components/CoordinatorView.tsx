@@ -83,6 +83,7 @@ export function CoordinatorView({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingQty, setEditingQty] = useState<string>("");
   const [editingHubId, setEditingHubId] = useState<string>("");
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
 
   const selectedCp =
     collectionPoints.find((cp) => cp.id === collectionPointId) ??
@@ -499,22 +500,44 @@ export function CoordinatorView({
                             </button>
                           )}
 
-                          {del.status === "OPEN" && (
-                            <button
-                              type="button"
-                              onClick={() => onCancelDelivery(del.id)}
-                              disabled={isBusy || !isCoordinator}
-                              title={
-                                !isCoordinator
-                                  ? "Switch to Coordinator role to cancel"
-                                  : "Cancel open request"
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Cancel
-                            </button>
-                          )}
+                          {del.status === "OPEN" &&
+                            (confirmCancelId === del.id ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmCancelId(null);
+                                    onCancelDelivery(del.id);
+                                  }}
+                                  disabled={isBusy || !isCoordinator}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                                >
+                                  Confirm Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmCancelId(null)}
+                                  className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                                >
+                                  Keep
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmCancelId(del.id)}
+                                disabled={isBusy || !isCoordinator}
+                                title={
+                                  !isCoordinator
+                                    ? "Switch to Coordinator role to cancel"
+                                    : "Cancel open request"
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Cancel
+                              </button>
+                            ))}
 
                           {del.status === "DELIVERED" && (
                             <span className="text-xs font-medium text-emerald-700">

@@ -17,7 +17,6 @@ export const SESSION_COOKIE_NAME = "blanket_run_session";
 const DEFAULT_TTL_SECONDS = 60 * 60 * 12; // 12 hours
 
 declare global {
-  // eslint-disable-next-line no-var
   var __blanketRunEphemeralSecret: string | undefined;
 }
 
