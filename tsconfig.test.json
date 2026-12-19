@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "noEmit": false,
+    "outDir": ".test-dist"
+  },
+  "include": [
+    "lib/types.ts",
+    "lib/errors.ts",
+    "lib/seed.ts",
+    "lib/mock-store.ts",
+    "lib/auth-store.ts",
+    "lib/auth.ts",
+    "lib/api-client.ts",
+    "tests/**/*.ts"
+  ]
+}
