@@ -18,8 +18,59 @@ async function getJson(url, options) {
   return { status: res.status, body };
 }
 
+async function resolveLocalAuthTokens() {
+  if (!BASE.endsWith("/api")) {
+    return {
+      volAHeader: process.env.RACE_AUTH_TOKEN
+        ? { Authorization: `Bearer ${process.env.RACE_AUTH_TOKEN}` }
+        : {},
+      volBHeader: process.env.RACE_AUTH_TOKEN
+        ? { Authorization: `Bearer ${process.env.RACE_AUTH_TOKEN}` }
+        : {},
+      coordHeader: process.env.RACE_AUTH_TOKEN
+        ? { Authorization: `Bearer ${process.env.RACE_AUTH_TOKEN}` }
+        : {},
+    };
+  }
+
+  const [loginA, loginCoord, demoB] = await Promise.all([
+    getJson(`${BASE}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "rohan@blanketrun.in",
+        password: "volunteer123",
+      }),
+    }),
+    getJson(`${BASE}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "meera@blanketrun.in",
+        password: "coordinator123",
+      }),
+    }),
+    getJson(`${BASE}/auth/demo`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role: "volunteer", name: "RaceTester-Beta" }),
+    }),
+  ]);
+
+  assert.equal(loginA.status, 200, "Failed to sign in Volunteer A");
+  assert.equal(loginCoord.status, 200, "Failed to sign in Coordinator");
+  assert.equal(demoB.status, 200, "Failed to sign in Volunteer B");
+
+  return {
+    volAHeader: { Authorization: `Bearer ${loginA.body.token}` },
+    volBHeader: { Authorization: `Bearer ${demoB.body.token}` },
+    coordHeader: { Authorization: `Bearer ${loginCoord.body.token}` },
+  };
+}
+
 async function run() {
   console.log(`Target API: ${BASE}`);
+  const { volAHeader, volBHeader, coordHeader } = await resolveLocalAuthTokens();
 
   // 1. Load initial state and find an OPEN request
   const stateRes = await getJson(`${BASE}/state`);
@@ -35,7 +86,7 @@ async function run() {
     const hubId = hub.hubId || hub.id;
     const createRes = await getJson(`${BASE}/requests`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...coordHeader },
       body: JSON.stringify({
         hubId,
         shelterName: "Race Test Temporary Shelter",
@@ -75,7 +126,7 @@ async function run() {
   const [resA, resB] = await Promise.all([
     getJson(`${BASE}/requests/${encodeURIComponent(reqId)}/claim`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...volAHeader },
       body: JSON.stringify({
         volunteerId: "RaceTester-Alpha",
         idempotencyKey: `race-a-${Date.now()}`,
@@ -83,7 +134,7 @@ async function run() {
     }),
     getJson(`${BASE}/requests/${encodeURIComponent(reqId)}/claim`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...volBHeader },
       body: JSON.stringify({
         volunteerId: "RaceTester-Beta",
         idempotencyKey: `race-b-${Date.now()}`,
@@ -136,13 +187,15 @@ async function run() {
     "Jackets stock must be decremented exactly once"
   );
 
-  console.log("PASS: Atomic lock allowed 1 winner and blocked 1 duplicate claim; stock decremented once.");
+  console.log(
+    "PASS: Atomic lock allowed 1 winner and blocked 1 duplicate claim; stock decremented once."
+  );
 
   // Restore hubs/requests unless --no-reset was passed
   if (!process.argv.includes("--no-reset")) {
     await fetch(`${BASE}/reset`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...coordHeader },
       body: JSON.stringify({ wipeLogs: false }),
     });
     console.log("State reset (activity log preserved).");

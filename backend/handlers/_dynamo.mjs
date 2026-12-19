@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, ScanCommand } from "@aws-sdk/lib-dynamodb";
 
@@ -15,6 +16,18 @@ export const ddb = DynamoDBDocumentClient.from(rawClient, {
   marshallOptions: { removeUndefinedValues: true },
 });
 
+export function logLambda(level, eventName, meta = {}) {
+  console.log(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level,
+      service: "blanket-run-lambda",
+      event: eventName,
+      ...meta,
+    })
+  );
+}
+
 function resolveAllowedOrigin(event) {
   const reqOrigin =
     event?.headers?.origin || event?.headers?.Origin || "";
@@ -29,45 +42,75 @@ function resolveAllowedOrigin(event) {
   return CONFIGURED_ALLOWED_ORIGIN || "http://localhost:3000";
 }
 
+function verifyHmacSessionToken(token) {
+  const secret = (process.env.AUTH_SECRET || "").trim();
+  if (!secret) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expected = createHmac("sha256", secret)
+    .update(encoded)
+    .digest("base64url");
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (claims.exp && Math.floor(Date.now() / 1000) > claims.exp) return null;
+    return claims;
+  } catch {
+    return null;
+  }
+}
+
 export function getActorContext(event) {
   const headers = event?.headers || {};
   const lower = Object.fromEntries(
     Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])
   );
-  let actorId = String(lower["x-actor-id"] || "").trim();
-  let role = String(lower["x-actor-role"] || "").trim().toLowerCase();
 
+  // 1. API Gateway JWT Authorizer claims (when Cognito JWT Authorizer is attached)
+  const jwtClaims = event?.requestContext?.authorizer?.jwt?.claims;
+  if (jwtClaims) {
+    const groups = Array.isArray(jwtClaims["cognito:groups"])
+      ? jwtClaims["cognito:groups"].map((g) => String(g).toLowerCase())
+      : [];
+    const role =
+      String(jwtClaims["custom:role"] || "").toLowerCase() ||
+      (groups.includes("admin")
+        ? "admin"
+        : groups.includes("coordinator")
+        ? "coordinator"
+        : "volunteer");
+    const actorId = String(
+      jwtClaims.name ||
+        jwtClaims["cognito:username"] ||
+        jwtClaims.email ||
+        jwtClaims.sub ||
+        ""
+    );
+    return { actorId, role, verified: true };
+  }
+
+  // 2. Signed HMAC Bearer token
   const auth = String(lower["authorization"] || "");
   if (auth.startsWith("Bearer ")) {
     const token = auth.slice(7).trim();
-    const parts = token.split(".");
-    if (parts.length === 3) {
-      try {
-        const claims = JSON.parse(
-          Buffer.from(parts[1], "base64url").toString("utf8")
-        );
-        actorId =
-          actorId ||
-          claims.name ||
-          claims["cognito:username"] ||
-          claims.email ||
-          claims.sub ||
-          "";
-        const groups = Array.isArray(claims["cognito:groups"])
-          ? claims["cognito:groups"].map((g) => String(g).toLowerCase())
-          : [];
-        if (!role) {
-          role =
-            String(claims["custom:role"] || "").toLowerCase() ||
-            (groups.includes("coordinator") ? "coordinator" : "volunteer");
-        }
-      } catch {
-        // Non-JWT bearer token (e.g., demo token)
-      }
+    const verifiedClaims = verifyHmacSessionToken(token);
+    if (verifiedClaims) {
+      return {
+        actorId: String(verifiedClaims.name || verifiedClaims.sub || ""),
+        role: String(verifiedClaims.role || "volunteer").toLowerCase(),
+        verified: true,
+      };
     }
   }
 
-  return { actorId, role };
+  return {
+    actorId: String(lower["x-actor-id"] || "").trim(),
+    role: "",
+    verified: false,
+  };
 }
 
 export function withCors(fn) {
@@ -89,7 +132,7 @@ export function json(statusCode, body, event = null) {
       Vary: "Origin",
       "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
       "Access-Control-Allow-Headers":
-        "Content-Type,Authorization,X-Idempotency-Key,X-Actor-Id,X-Actor-Role",
+        "Content-Type,Authorization,X-Idempotency-Key,X-Actor-Id",
     },
     body: JSON.stringify(body),
   };

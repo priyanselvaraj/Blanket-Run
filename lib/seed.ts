@@ -1,7 +1,15 @@
-import type { ActivityLogEntry, CollectionPoint, Delivery } from "./types";
+import type {
+  ActivityLogEntry,
+  CollectionPoint,
+  Delivery,
+  Donation,
+  Shelter,
+} from "./types";
 
 export function createSeedData(now = new Date()): {
   collectionPoints: CollectionPoint[];
+  shelters: Shelter[];
+  donations: Donation[];
   deliveries: Delivery[];
   activityLog: ActivityLogEntry[];
 } {
@@ -15,6 +23,8 @@ export function createSeedData(now = new Date()): {
       location: "Rajiv Chowk Gate 3, New Delhi",
       blanketsAvailable: 85,
       jacketsAvailable: 42,
+      lat: 28.6328,
+      lng: 77.2197,
       updatedAt: ts(45),
     },
     {
@@ -23,6 +33,8 @@ export function createSeedData(now = new Date()): {
       location: "North Campus Lawn, Delhi University",
       blanketsAvailable: 60,
       jacketsAvailable: 55,
+      lat: 28.6889,
+      lng: 77.209,
       updatedAt: ts(30),
     },
     {
@@ -31,6 +43,8 @@ export function createSeedData(now = new Date()): {
       location: "Sector 14 Market, Gurugram",
       blanketsAvailable: 48,
       jacketsAvailable: 30,
+      lat: 28.4701,
+      lng: 77.0434,
       updatedAt: ts(22),
     },
     {
@@ -39,7 +53,85 @@ export function createSeedData(now = new Date()): {
       location: "Chandni Chowk Dharmashala, Old Delhi",
       blanketsAvailable: 35,
       jacketsAvailable: 24,
+      lat: 28.6506,
+      lng: 77.2303,
       updatedAt: ts(15),
+    },
+  ];
+
+  const shelters: Shelter[] = [
+    {
+      id: "sh-isbt-4",
+      name: "Rain Basera Night Shelter #4 (ISBT)",
+      address: "Kashmere Gate ISBT Ring Road, New Delhi 110006",
+      area: "North Delhi",
+      capacity: 120,
+      notes: "High night occupancy during cold wave alerts.",
+      lat: 28.6675,
+      lng: 77.2282,
+      createdAt: ts(240),
+      updatedAt: ts(40),
+    },
+    {
+      id: "sh-yamuna-pushta",
+      name: "Yamuna Pushta Winter Camp",
+      address: "Yamuna Bank Pushta Road, Civil Lines, Delhi 110054",
+      area: "Central-North Delhi",
+      capacity: 90,
+      notes: "Needs adult thermal jackets for outdoor workers.",
+      lat: 28.6744,
+      lng: 77.2361,
+      createdAt: ts(200),
+      updatedAt: ts(28),
+    },
+    {
+      id: "sh-nizamuddin",
+      name: "Nizamuddin Overpass Shelter",
+      address: "Hazrat Nizamuddin Flyover East Approach, New Delhi 110013",
+      area: "South-East Delhi",
+      capacity: 85,
+      notes: "24x7 drop-off gate near railway overpass.",
+      lat: 28.5892,
+      lng: 77.2535,
+      createdAt: ts(180),
+      updatedAt: ts(18),
+    },
+    {
+      id: "sh-aiims-tent",
+      name: "AIIMS Attendant Winter Tent",
+      address: "Ansari Nagar East Gate, New Delhi 110029",
+      area: "South Delhi",
+      capacity: 140,
+      notes: "Serves patient families waiting outdoors overnight.",
+      lat: 28.5672,
+      lng: 77.21,
+      createdAt: ts(300),
+      updatedAt: ts(10),
+    },
+  ];
+
+  const donations: Donation[] = [
+    {
+      id: "don-201",
+      collectionPointId: "cp-metro-hub",
+      collectionPointName: "Central Metro Hub",
+      donorLabel: "Connaught Place Citizens Collective",
+      itemType: "blankets",
+      quantity: 45,
+      notes: "Heavy woollen blankets packed in 3 bundles",
+      recordedBy: "Meera Nair",
+      createdAt: ts(180),
+    },
+    {
+      id: "don-202",
+      collectionPointId: "cp-campus-union",
+      collectionPointName: "Campus Student Union",
+      donorLabel: "DU NSS Winter Drive",
+      itemType: "jackets",
+      quantity: 35,
+      notes: "Assorted M/L insulated winter jackets",
+      recordedBy: "Meera Nair",
+      createdAt: ts(150),
     },
   ];
 
@@ -48,13 +140,16 @@ export function createSeedData(now = new Date()): {
       id: "del-101",
       collectionPointId: "cp-metro-hub",
       collectionPointName: "Central Metro Hub",
+      shelterId: "sh-isbt-4",
       shelterName: "Rain Basera Night Shelter #4 (ISBT)",
+      shelterAddress: "Kashmere Gate ISBT Ring Road, New Delhi 110006",
       itemType: "blankets",
       quantity: 25,
       blanketsNeeded: 25,
       jacketsNeeded: 0,
       volunteerName: "",
       claimedAt: null,
+      deliveredAt: null,
       status: "OPEN",
       version: 1,
       createdAt: ts(40),
@@ -64,13 +159,16 @@ export function createSeedData(now = new Date()): {
       id: "del-102",
       collectionPointId: "cp-campus-union",
       collectionPointName: "Campus Student Union",
+      shelterId: "sh-yamuna-pushta",
       shelterName: "Yamuna Pushta Winter Camp",
+      shelterAddress: "Yamuna Bank Pushta Road, Civil Lines, Delhi 110054",
       itemType: "jackets",
       quantity: 18,
       blanketsNeeded: 0,
       jacketsNeeded: 18,
       volunteerName: "",
       claimedAt: null,
+      deliveredAt: null,
       status: "OPEN",
       version: 1,
       createdAt: ts(28),
@@ -80,13 +178,16 @@ export function createSeedData(now = new Date()): {
       id: "del-103",
       collectionPointId: "cp-sector-14",
       collectionPointName: "Community Hall Sector 14",
+      shelterId: "sh-nizamuddin",
       shelterName: "Nizamuddin Overpass Shelter",
+      shelterAddress: "Hazrat Nizamuddin Flyover East Approach, New Delhi 110013",
       itemType: "blankets",
       quantity: 20,
       blanketsNeeded: 20,
       jacketsNeeded: 0,
       volunteerName: "Aarav Sharma",
       claimedAt: ts(18),
+      deliveredAt: null,
       status: "CLAIMED",
       version: 2,
       createdAt: ts(55),
@@ -96,13 +197,16 @@ export function createSeedData(now = new Date()): {
       id: "del-104",
       collectionPointId: "cp-old-town",
       collectionPointName: "Old Town Drop-off",
+      shelterId: "sh-aiims-tent",
       shelterName: "AIIMS Attendant Winter Tent",
+      shelterAddress: "Ansari Nagar East Gate, New Delhi 110029",
       itemType: "jackets",
       quantity: 15,
       blanketsNeeded: 0,
       jacketsNeeded: 15,
       volunteerName: "Priya Nair",
       claimedAt: ts(45),
+      deliveredAt: ts(10),
       status: "DELIVERED",
       version: 3,
       createdAt: ts(120),
@@ -152,5 +256,5 @@ export function createSeedData(now = new Date()): {
     },
   ];
 
-  return { collectionPoints, deliveries, activityLog };
+  return { collectionPoints, shelters, donations, deliveries, activityLog };
 }

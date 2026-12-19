@@ -7,6 +7,7 @@ import {
   MapPin,
   Package,
   Truck,
+  Undo2,
   UserCheck,
 } from "lucide-react";
 import type { CollectionPoint, Delivery } from "@/lib/types";
@@ -19,6 +20,7 @@ interface VolunteerViewProps {
   busyDeliveryId: string | null;
   onSelectClaim: (delivery: Delivery) => void;
   onMarkDelivered: (deliveryId: string) => Promise<void>;
+  onCancelClaim?: (deliveryId: string) => Promise<void>;
 }
 
 function formatTime(iso: string): string {
@@ -38,6 +40,7 @@ export function VolunteerView({
   busyDeliveryId,
   onSelectClaim,
   onMarkDelivered,
+  onCancelClaim,
 }: VolunteerViewProps) {
   const openDeliveries = deliveries.filter((d) => d.status === "OPEN");
   const claimedDeliveries = deliveries.filter((d) => d.status === "CLAIMED");
@@ -142,7 +145,7 @@ export function VolunteerView({
               Active Pickups (En Route)
             </h2>
             <p className="text-sm text-slate-600">
-              Mark claimed bundles as delivered once dropped off at the shelter
+              Mark claimed bundles as delivered or release a claim to refund hub stock
             </p>
           </div>
           <span className="rounded-full bg-sky-100 px-3 py-1 text-xs font-bold text-sky-800">
@@ -183,15 +186,30 @@ export function VolunteerView({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onMarkDelivered(del.id)}
-                  disabled={busyDeliveryId === del.id}
-                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  {busyDeliveryId === del.id ? "Updating..." : "Mark Delivered"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onCancelClaim && (
+                    <button
+                      type="button"
+                      onClick={() => onCancelClaim(del.id)}
+                      disabled={busyDeliveryId === del.id}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      title="Release claim and refund hub stock"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                      Release Claim
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => onMarkDelivered(del.id)}
+                    disabled={busyDeliveryId === del.id}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {busyDeliveryId === del.id ? "Updating..." : "Mark Delivered"}
+                  </button>
+                </div>
               </div>
             ))}
           </div>

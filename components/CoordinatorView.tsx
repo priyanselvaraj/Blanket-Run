@@ -60,7 +60,7 @@ export function CoordinatorView({
   onCancelDelivery,
   onMarkDelivered,
 }: CoordinatorViewProps) {
-  const isCoordinator = userRole === "coordinator";
+  const isCoordinator = userRole === "coordinator" || userRole === "admin";
   const [shelterName, setShelterName] = useState("");
   const [itemType, setItemType] = useState<ItemType>("blankets");
   const [collectionPointId, setCollectionPointId] = useState(

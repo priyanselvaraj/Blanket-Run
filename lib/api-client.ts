@@ -1,12 +1,19 @@
-import { getAuthHeaders } from "./auth";
+import { computeImpactAnalytics } from "./analytics";
+import { getAuthHeaders, type UserRole } from "./auth";
 import type {
   ActivityAction,
   ActivityLogEntry,
+  AdjustInventoryInput,
   AppStateSnapshot,
   CollectionPoint,
   CreateDeliveryInput,
+  CreateShelterInput,
   Delivery,
+  Donation,
+  RecordDonationInput,
+  Shelter,
   UpdateDeliveryInput,
+  UpdateShelterInput,
 } from "./types";
 
 export class ClientConflictError extends Error {
@@ -23,8 +30,6 @@ export class ClientConflictError extends Error {
     this.claimedBy = claimedBy;
   }
 }
-
-const SNAPSHOT_STORAGE_KEY = "blanket_run_snapshot_v1";
 
 export function getApiBaseUrl(): string {
   const raw = (
@@ -43,31 +48,14 @@ export function getApiBaseUrl(): string {
 }
 
 export function isClientMockMode(): boolean {
-  return !getApiBaseUrl();
+  if (getApiBaseUrl()) return false;
+  if (process.env.NEXT_PUBLIC_USE_MOCK === "false") return false;
+  return true;
 }
 
 function getEndpointPrefix(): string {
   const awsUrl = getApiBaseUrl();
   return awsUrl || "/api";
-}
-
-function cacheSnapshot(snapshot: AppStateSnapshot) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(SNAPSHOT_STORAGE_KEY, JSON.stringify(snapshot));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export function readCachedSnapshot(): AppStateSnapshot | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(SNAPSHOT_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as AppStateSnapshot) : null;
-  } catch {
-    return null;
-  }
 }
 
 function mapHub(raw: Record<string, unknown>): CollectionPoint {
@@ -77,7 +65,38 @@ function mapHub(raw: Record<string, unknown>): CollectionPoint {
     location: String(raw.location || ""),
     blanketsAvailable: Number(raw.blanketsQty ?? raw.blanketsAvailable ?? 0),
     jacketsAvailable: Number(raw.jacketsQty ?? raw.jacketsAvailable ?? 0),
+    lat: raw.lat !== undefined ? Number(raw.lat) : undefined,
+    lng: raw.lng !== undefined ? Number(raw.lng) : undefined,
     updatedAt: String(raw.updatedAt || new Date().toISOString()),
+  };
+}
+
+function mapShelter(raw: Record<string, unknown>): Shelter {
+  return {
+    id: String(raw.shelterId || raw.id || ""),
+    name: String(raw.name || ""),
+    address: String(raw.address || ""),
+    area: String(raw.area || ""),
+    capacity: Number(raw.capacity ?? 0),
+    notes: raw.notes ? String(raw.notes) : undefined,
+    lat: raw.lat !== undefined ? Number(raw.lat) : undefined,
+    lng: raw.lng !== undefined ? Number(raw.lng) : undefined,
+    createdAt: String(raw.createdAt || new Date().toISOString()),
+    updatedAt: String(raw.updatedAt || new Date().toISOString()),
+  };
+}
+
+function mapDonation(raw: Record<string, unknown>): Donation {
+  return {
+    id: String(raw.donationId || raw.id || ""),
+    collectionPointId: String(raw.hubId || raw.collectionPointId || ""),
+    collectionPointName: String(raw.hubName || raw.collectionPointName || ""),
+    donorLabel: String(raw.donorLabel || ""),
+    itemType: raw.itemType === "jackets" ? "jackets" : "blankets",
+    quantity: Number(raw.quantity ?? 0),
+    notes: raw.notes ? String(raw.notes) : undefined,
+    recordedBy: String(raw.recordedBy || "Coordinator"),
+    createdAt: String(raw.createdAt || new Date().toISOString()),
   };
 }
 
@@ -95,13 +114,18 @@ function mapRequest(raw: Record<string, unknown>): Delivery {
     id: String(raw.reqId || raw.id || ""),
     collectionPointId: String(raw.hubId || raw.collectionPointId || ""),
     collectionPointName: String(raw.hubName || raw.collectionPointName || ""),
+    shelterId: raw.shelterId ? String(raw.shelterId) : undefined,
     shelterName: String(raw.shelterName || ""),
+    shelterAddress: raw.shelterAddress
+      ? String(raw.shelterAddress)
+      : undefined,
     itemType,
     quantity,
     blanketsNeeded: blankets,
     jacketsNeeded: jackets,
     volunteerName: String(raw.claimedBy || raw.volunteerName || ""),
     claimedAt: raw.claimedAt ? String(raw.claimedAt) : null,
+    deliveredAt: raw.deliveredAt ? String(raw.deliveredAt) : null,
     status: (raw.status as Delivery["status"]) || "OPEN",
     version: raw.version !== undefined ? Number(raw.version) : 1,
     createdAt: String(raw.createdAt || new Date().toISOString()),
@@ -114,12 +138,17 @@ function mapLog(raw: Record<string, unknown>): ActivityLogEntry {
   const actionMap: Record<string, ActivityAction> = {
     CLAIMED: "PICKUP_CLAIMED",
     PICKUP_CLAIMED: "PICKUP_CLAIMED",
+    CLAIM_CANCELLED: "CLAIM_CANCELLED",
     DELIVERED: "DELIVERY_COMPLETED",
     DELIVERY_COMPLETED: "DELIVERY_COMPLETED",
     CONFLICT_BLOCKED: "CONFLICT_BLOCKED",
     REQUEST_POSTED: "REQUEST_POSTED",
     REQUEST_UPDATED: "REQUEST_UPDATED",
     REQUEST_CANCELLED: "REQUEST_CANCELLED",
+    SHELTER_REGISTERED: "SHELTER_REGISTERED",
+    SHELTER_UPDATED: "SHELTER_UPDATED",
+    INVENTORY_ADDED: "INVENTORY_ADDED",
+    DONATION_RECORDED: "DONATION_RECORDED",
     SYSTEM_RESET: "SYSTEM_RESET",
   };
   return {
@@ -148,20 +177,34 @@ function normalizeSnapshot(
   const rawHubs = (raw.hubs ?? raw.collectionPoints ?? []) as Array<
     Record<string, unknown>
   >;
+  const rawShelters = (raw.shelters ?? []) as Array<Record<string, unknown>>;
+  const rawDonations = (raw.donations ?? []) as Array<Record<string, unknown>>;
   const rawReqs = (raw.requests ?? raw.deliveries ?? []) as Array<
     Record<string, unknown>
   >;
   const rawLogs = (raw.activityLog ?? []) as Array<Record<string, unknown>>;
 
-  const snapshot: AppStateSnapshot = {
-    collectionPoints: rawHubs.map(mapHub),
-    deliveries: rawReqs.map(mapRequest),
-    activityLog: rawLogs.map(mapLog),
+  const collectionPoints = rawHubs.map(mapHub);
+  const shelters = rawShelters.map(mapShelter);
+  const donations = rawDonations.map(mapDonation);
+  const deliveries = rawReqs.map(mapRequest);
+  const activityLog = rawLogs.map(mapLog);
+
+  return {
+    collectionPoints,
+    shelters,
+    donations,
+    deliveries,
+    activityLog,
+    analytics: computeImpactAnalytics({
+      collectionPoints,
+      deliveries,
+      shelters,
+      activityLog,
+    }),
     mode: (raw.mode as "mock" | "aws") || fallbackMode,
     syncedAt: String(raw.syncedAt || new Date().toISOString()),
   };
-  cacheSnapshot(snapshot);
-  return snapshot;
 }
 
 export async function fetchAppState(): Promise<AppStateSnapshot> {
@@ -185,6 +228,7 @@ export async function createDelivery(
 
   const res = await fetch(`${prefix}/requests`, {
     method: "POST",
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...getAuthHeaders(),
@@ -192,7 +236,9 @@ export async function createDelivery(
     body: JSON.stringify({
       hubId: input.collectionPointId,
       collectionPointId: input.collectionPointId,
+      shelterId: input.shelterId,
       shelterName: input.shelterName,
+      shelterAddress: input.shelterAddress,
       itemType: input.itemType,
       quantity: input.quantity,
       blanketsNeeded,
@@ -222,6 +268,7 @@ export async function claimDelivery(
     `${prefix}/requests/${encodeURIComponent(deliveryId)}/claim`,
     {
       method: "POST",
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         ...getAuthHeaders(),
@@ -243,21 +290,10 @@ export async function claimDelivery(
       : hubInsufficient
       ? "Blocked by atomic lock — insufficient hub stock at collection point"
       : String(
-          data.message ||
-            "Blocked by atomic lock — request is no longer open"
+          data.message || "Blocked by atomic lock — request is no longer open"
         );
 
-    let refreshed: AppStateSnapshot | undefined;
-    try {
-      refreshed = await fetchAppState();
-    } catch {
-      if (data.state) {
-        refreshed = normalizeSnapshot(
-          data.state as Record<string, unknown>,
-          isClientMockMode() ? "mock" : "aws"
-        );
-      }
-    }
+    const refreshed = await fetchAppState().catch(() => undefined);
     throw new ClientConflictError(conflictMsg, refreshed, claimedBy);
   }
 
@@ -270,6 +306,32 @@ export async function claimDelivery(
   return fetchAppState();
 }
 
+export async function cancelClaimedDelivery(
+  deliveryId: string,
+  actorName?: string
+): Promise<AppStateSnapshot> {
+  const prefix = getEndpointPrefix();
+  const res = await fetch(
+    `${prefix}/requests/${encodeURIComponent(deliveryId)}/cancel-claim`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ actorName }),
+    }
+  );
+  const data = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(
+      String(data.message || data.error || `Cancel claim failed (${res.status})`)
+    );
+  }
+  return fetchAppState();
+}
+
 export async function deliverPickup(
   deliveryId: string,
   claimedBy?: string
@@ -279,6 +341,7 @@ export async function deliverPickup(
     `${prefix}/requests/${encodeURIComponent(deliveryId)}/deliver`,
     {
       method: "POST",
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         ...getAuthHeaders(),
@@ -328,6 +391,7 @@ export async function updateDelivery(
 
   const res = await fetch(`${prefix}/requests`, {
     method: "POST",
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...getAuthHeaders(),
@@ -375,6 +439,7 @@ export async function cancelDelivery(
     `${prefix}/requests/${encodeURIComponent(deliveryId)}?actor=${encodeURIComponent(actor)}`,
     {
       method: "DELETE",
+      credentials: "include",
       headers: { ...getAuthHeaders() },
     }
   );
@@ -397,10 +462,123 @@ export async function cancelDelivery(
   return fetchAppState();
 }
 
+export async function createShelter(
+  input: CreateShelterInput
+): Promise<AppStateSnapshot> {
+  const prefix = getEndpointPrefix();
+  const res = await fetch(`${prefix}/shelters`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(
+      String(data.message || data.error || `Shelter registration failed (${res.status})`)
+    );
+  }
+  return fetchAppState();
+}
+
+export async function updateShelter(
+  shelterId: string,
+  input: UpdateShelterInput
+): Promise<AppStateSnapshot> {
+  const prefix = getEndpointPrefix();
+  const res = await fetch(`${prefix}/shelters/${encodeURIComponent(shelterId)}`, {
+    method: "PATCH",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(
+      String(data.message || data.error || `Shelter update failed (${res.status})`)
+    );
+  }
+  return fetchAppState();
+}
+
+export async function adjustInventory(
+  input: AdjustInventoryInput
+): Promise<AppStateSnapshot> {
+  const prefix = getEndpointPrefix();
+  const res = await fetch(`${prefix}/inventory`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(
+      String(data.message || data.error || `Inventory update failed (${res.status})`)
+    );
+  }
+  return fetchAppState();
+}
+
+export async function recordDonation(
+  input: RecordDonationInput
+): Promise<AppStateSnapshot> {
+  const prefix = getEndpointPrefix();
+  const res = await fetch(`${prefix}/donations`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(
+      String(data.message || data.error || `Donation recording failed (${res.status})`)
+    );
+  }
+  return fetchAppState();
+}
+
+export async function fetchAdminUsers() {
+  const res = await fetch("/api/users", {
+    credentials: "include",
+    headers: { ...getAuthHeaders() },
+    cache: "no-store",
+  });
+  const data = (await res.json()) as {
+    users?: Array<{
+      id: string;
+      name: string;
+      email: string;
+      role: UserRole;
+      createdAt: string;
+    }>;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || `Failed to load users (${res.status})`);
+  }
+  return data.users ?? [];
+}
+
+export async function updateAdminUserRole(userId: string, role: UserRole) {
+  const res = await fetch("/api/users", {
+    method: "PATCH",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify({ userId, role }),
+  });
+  const data = (await res.json()) as { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Failed to update role (${res.status})`);
+  }
+}
+
 export async function resetDemo(wipeLogs = false): Promise<AppStateSnapshot> {
   const prefix = getEndpointPrefix();
   const res = await fetch(`${prefix}/reset`, {
     method: "POST",
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...getAuthHeaders(),

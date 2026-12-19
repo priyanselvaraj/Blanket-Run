@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-response";
+import { requireRole } from "@/lib/session";
 import { completeDelivery } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
@@ -9,15 +10,15 @@ export async function POST(
   context: { params: Promise<{ reqId: string }> }
 ) {
   try {
+    const claims = requireRole(request, ["volunteer", "coordinator", "admin"]);
     const { reqId } = await context.params;
-    let claimedBy: string | undefined;
-    try {
-      const body = await request.json();
-      claimedBy = body.claimedBy || body.volunteerId || undefined;
-    } catch {
-      // Optional body
-    }
-    const state = await completeDelivery(reqId, claimedBy);
+    const body = await request.json().catch(() => ({}));
+    const claimedBy = String(
+      body.claimedBy || body.volunteerId || claims.name || ""
+    );
+    const isPrivileged =
+      claims.role === "coordinator" || claims.role === "admin";
+    const state = await completeDelivery(reqId, claimedBy, isPrivileged);
     return NextResponse.json(state);
   } catch (error) {
     return handleApiError(error);

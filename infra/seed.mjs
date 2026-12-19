@@ -33,11 +33,11 @@ async function scanAll() {
 }
 
 async function seed() {
-  const { hubs, requests, logs } = buildSeedItems();
+  const { hubs, shelters, donations, requests, logs } = buildSeedItems();
 
   if (isReset) {
     console.log(
-      `Resetting hubs & requests in ${tableName} (${region}) [wipeLogs=${wipeLogs}]...`
+      `Resetting hubs, shelters, donations & requests in ${tableName} (${region}) [wipeLogs=${wipeLogs}]...`
     );
     const existing = await scanAll();
     const toDelete = existing.filter((item) => {
@@ -55,20 +55,22 @@ async function seed() {
       );
     }
 
-    const toRestore = wipeLogs ? [...hubs, ...requests, ...logs] : [...hubs, ...requests];
+    const toRestore = wipeLogs
+      ? [...hubs, ...shelters, ...donations, ...requests, ...logs]
+      : [...hubs, ...shelters, ...donations, ...requests];
     for (const Item of toRestore) {
       await ddb.send(new PutCommand({ TableName: tableName, Item }));
     }
 
     console.log(
-      `Reset complete (${hubs.length} hubs, ${requests.length} requests restored; LOG# ${wipeLogs ? "wiped & re-seeded" : "preserved"}).`
+      `Reset complete (${hubs.length} hubs, ${shelters.length} shelters, ${donations.length} donations, ${requests.length} requests restored; LOG# ${wipeLogs ? "wiped & re-seeded" : "preserved"}).`
     );
     return;
   }
 
-  const allItems = [...hubs, ...requests, ...logs];
+  const allItems = [...hubs, ...shelters, ...donations, ...requests, ...logs];
   console.log(
-    `Seeding ${hubs.length} hubs, ${requests.length} requests, and ${logs.length} logs into ${tableName} (${region})...`
+    `Seeding ${hubs.length} hubs, ${shelters.length} shelters, ${donations.length} donations, ${requests.length} requests, and ${logs.length} logs into ${tableName} (${region})...`
   );
 
   for (const Item of allItems) {

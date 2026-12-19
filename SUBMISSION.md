@@ -1,67 +1,62 @@
-# Blanket Run — AWS Winter Hacks Submission
+# Blanket Run — AWS Winter Hacks 2026 Submission
 
-> **Race-safe winter relief dispatch.** Blanket Run coordinates winter blanket and jacket pickups between city collection hubs and nearby night shelters without double-claiming bundles or overselling hub inventory.
+## 1. Project Introduction
+**Blanket Run** is a race-safe winter relief coordination platform built with Next.js (App Router), TypeScript, Tailwind CSS, Node.js 20+, AWS SAM, AWS Lambda, and Amazon DynamoDB (`BlanketRunTable`). It connects donation collection hubs, volunteers, and night shelters to deliver blankets and jackets reliably during cold waves.
 
----
+## 2. Problem Being Solved
+During winter relief drives, volunteer groups coordinate pickups from collection points to night shelters through informal chats and shared sheets. When multiple volunteers claim the same pickup simultaneously, bundles are double-booked, transport is wasted, and hub stock goes negative.
 
-## Copy-Pasteable Hackathon Writeup
+## 3. Why This Problem Matters
+Every wasted trip during peak winter nights delays warmth reaching vulnerable people in night shelters and hospital attendant camps. Relief coordinators need real-time stock accuracy and guaranteed single-volunteer assignment without complex manual locking.
 
-### Problem
-During severe cold waves, volunteer groups and night shelters coordinate blanket and jacket pickups across multiple city collection hubs through chat messages and shared spreadsheets. When two volunteers click to claim the same urgent pickup at the same time, both think the bundle is available—leading to duplicate trips, wasted volunteer effort, and oversold collection hub stock.
+## 4. Target Users
+- **Volunteers (`VOLUNTEER`):** Browse nearby open requests, claim pickups atomically, release claims if unable to complete, and mark deliveries completed.
+- **Shelter Coordinators (`COORDINATOR`):** Register shelters, manage hub inventory, record incoming donations, dispatch urgent requests, edit quantities/hubs mid-route, and track analytics.
+- **Administrators (`ADMIN`):** Manage user roles and review full system audit logs.
 
-### Solution & Architecture
-**Blanket Run** is a full-stack Next.js (App Router + TypeScript + Tailwind CSS) coordination web app paired with an open-source **AWS SAM + Node.js 20+ Lambda + Amazon DynamoDB** single-table backend design:
+## 5. Proposed Solution
+Blanket Run provides a 13-page humanitarian coordination portal featuring atomic pickup claiming, coordinator optimistic version locking, shelter & inventory management, donation tracking, computed impact analytics, and a real-time audit log.
 
-- **Single-Table DynamoDB Schema ([infra/template.yaml](infra/template.yaml)):** `BlanketRunTable` (`PK`, `SK`, `BillingMode: PAY_PER_REQUEST`, plus `GSI1` on `GSI1PK`/`GSI1SK` for status queries) storing:
-  - Collection hubs (`HUB#<hubId>/META` with `blanketsQty`, `jacketsQty`)
-  - Shelter requests (`REQ#<reqId>/META` with `status`, `version`, `claimedBy`, `claimedAt`)
-  - Audit logs (`LOG#<day>/TS#<iso>#<reqId>`)
-- **Atomic Race-Condition Protection ([backend/handlers/claimRequest.mjs](backend/handlers/claimRequest.mjs)):** `POST /requests/{reqId}/claim` uses `TransactWriteCommand` (`TransactWriteItems`) to atomically:
-  1. Transition `REQ#<reqId>/META` from `OPEN` → `CLAIMED` (`ConditionExpression: attribute_exists(PK) AND #status = :open`), setting `claimedBy`, `claimedAt`, `idempotencyKey`, and incrementing `version`.
-  2. Decrement `HUB#<hubId>/META` `blanketsQty` and `jacketsQty` (`ConditionExpression: attribute_exists(PK) AND blanketsQty >= :b AND jacketsQty >= :j`).
-  3. Append `LOG#<day>/TS#<iso>#<reqId>` with `type: "CLAIMED"`.
-  - If `TransactionCanceledException` occurs, the handler fetches the latest `REQ` item and returns **`409 Conflict`** with `{ error: "CLAIM_CONFLICT", claimedBy, claimedAt, hubStockInsufficient }`. The UI displays `"Blocked by atomic lock — already claimed by <volunteerId>"` in the alert banner and logs `CONFLICT_BLOCKED` in the Live Activity Log.
-- **Coordinator Optimistic Version Locking ([backend/handlers/upsertRequest.mjs](backend/handlers/upsertRequest.mjs)):** Shelter coordinators can post new requests and edit `blanketsNeeded`, `jacketsNeeded`, or `hubId` mid-route using conditional writes on `version` (with atomic hub inventory delta adjustments when `CLAIMED`).
-- **Non-Blocking Role & Auth Flow ([lib/auth.ts](lib/auth.ts), [app/login/page.tsx](app/login/page.tsx), [app/register/page.tsx](app/register/page.tsx)):** Supports AWS Cognito (`NEXT_PUBLIC_COGNITO_USER_POOL_ID`) when configured, and instant 1-click **Demo Volunteer** / **Demo Coordinator** switching + local `/login` & `/register` accounts when unset. `GET /state` stays public; write mutations carry `Authorization`, `X-Actor-Id`, and `X-Actor-Role`.
+## 6. Technical Implementation
+- **Frontend:** Next.js 15 App Router + TypeScript + Tailwind CSS with `PlatformShell` sidebar navigation and dedicated dashboards.
+- **Security:** `scrypt` password hashing, HMAC-SHA256 signed `HttpOnly` session cookies + Bearer tokens with expiration, server-side RBAC (`VOLUNTEER`, `COORDINATOR`, `ADMIN`), rate-limited auth endpoints, security headers, and PII-redacting structured JSON logs.
+- **Honest Local Execution Disclosure:** No live AWS account or cloud deployment was used; the SAM template and Lambda handlers were validated and built locally with AWS SAM CLI (`sam validate`, `sam build`), while the live demo runs in **`Mock Mode · Atomic Lock (Local)`** mirroring the exact atomic transaction semantics.
 
-### Honest Local Open-Source Disclosure
-**No live AWS account or cloud deployment was used for this submission.** All AWS SAM templates (`infra/template.yaml`) and Node.js 20+ AWS SDK v3 Lambda handlers (`backend/handlers/*.mjs`) were validated and built locally using the open-source **AWS SAM CLI** (`sam validate` / `sam build`). The running application at `http://localhost:3000` operates transparently in **`Mock Mode · Atomic Lock (Local)`**, faithfully executing the same atomic check-and-decrement transaction semantics and verified via a two-tab browser race and `scripts/race-test.mjs`.
+## 7. AWS Service Integration
+- **Amazon DynamoDB:** Single-table `BlanketRunTable` (`PK`, `SK`, `PAY_PER_REQUEST`, `GSI1`) storing `HUB#`, `SHELTER#`, `DONATION#`, `REQ#`, and `LOG#` entities.
+- **AWS Lambda (Node.js 20+, AWS SDK v3):** 7 single-purpose handlers in `backend/handlers/` (`getState`, `upsertRequest`, `claimRequest`, `cancelClaim`, `deliverRequest`, `manageResources`, `resetState`).
+- **Amazon API Gateway (HTTP API v2) & AWS SAM:** Defined in `infra/template.yaml` with least-privilege IAM policies scoped to `BlanketRunTable` and explicit CORS allowlist.
+- **Amazon CloudWatch:** Structured JSON event logging.
 
----
+## 8. Architecture Explanation
+`POST /requests/{reqId}/claim` executes a single DynamoDB `TransactWriteCommand` that atomically transitions `REQ#<reqId>/META` (`OPEN` → `CLAIMED` with `ConditionExpression: attribute_exists(PK) AND #status = :open`), decrements `HUB#<hubId>/META` (`ConditionExpression: blanketsQty >= :b AND jacketsQty >= :j`), and appends an audit `LOG#` item. Concurrent claims fail with `TransactionCanceledException`, returning HTTP `409 Conflict` (`CLAIM_CONFLICT`) so the second tab immediately displays who claimed it and refreshes stock.
 
-## Exact Local Verification Commands
+## 9. Innovation and Uniqueness
+- **Database-Level Concurrency Safety:** Solves the double-claim TOCTOU race condition cleanly without heavyweight external distributed locks or queues.
+- **Mid-Route Version Locking & Stock Refund:** Coordinators can adjust bundle quantities or reassign hubs mid-route with `version` checks, and releasing a claim refunds reserved stock atomically.
+- **Zero-Friction Dual Mode:** Strict isolation between local open-source demo mode (`Mock Mode · Atomic Lock (Local)`) and AWS Production mode (`APP_MODE=aws`), with no silent mock fallback in production.
 
-```powershell
-# 1. Run unit tests (atomic lock, stock guards, coordinator edits, auth/role checks)
-npm test
+## 10. Social Impact
+Eliminates duplicate volunteer trips, prevents over-promising scarce blankets/jackets, improves shelter visibility via distance-aware matching, and gives student/civic relief drives accountable impact metrics.
 
-# 2. Typecheck frontend & backend
-npm run typecheck
+## 11. Challenges and Solutions
+- **Challenge:** Client-supplied role headers (`X-Actor-Role`) allowed trivial privilege escalation.  
+  **Solution:** Replaced raw header trust with server-issued HMAC-SHA256 signed `HttpOnly` cookies and Bearer tokens verified on every protected endpoint.
+- **Challenge:** Keeping local mock behavior faithful to DynamoDB single-table transactions.  
+  **Solution:** Built identical `TransactWriteCommand` condition checks, version locking, and `409 CLAIM_CONFLICT` payloads in both `lib/mock-store.ts` and `backend/handlers/claimRequest.mjs`.
 
-# 3. Build Next.js production bundle
-npm run build
-
-# 4. Validate SAM single-table template locally (no AWS account needed)
-sam validate -t infra/template.yaml --region ap-south-1
-
-# 5. Run parallel 2-request race-condition test against localhost:3000/api
-node scripts/race-test.mjs
-```
-
----
-
-## Under-3-Minute Demo Video Recording Checklist (`< 3:00`)
-
-- [ ] **0:00 – 0:30 | Intro & Overview:** Open `http://localhost:3000`, highlight the **`Mock Mode · Atomic Lock (Local)`** badge, the 4 Indian winter collection hubs (`Central Metro Hub`, `Campus Student Union`, `Community Hall Sector 14`, `Old Town Drop-off`), summary stats bar, and non-blocking **Login** / **Register** + 1-click **Demo Volunteer** / **Demo Coordinator** bar.
-- [ ] **0:30 – 1:30 | Two-Tab Race-Condition Demo:** Open `http://localhost:3000` in two browser tabs side by side. Click **Claim Pickup** on *Rain Basera Night Shelter #4 (ISBT)* in both tabs. Confirm Tab 1 (`Rohan Verma` → `200 OK`, hub blankets decrement `85 → 60`). Confirm Tab 2 (`Ananya Gupta` → `409 Conflict` banner `"Blocked by atomic lock — already claimed by Rohan Verma"`, `CONFLICT_BLOCKED` in Live Activity Log, and refreshed stock).
-- [ ] **1:30 – 2:15 | Coordinator Mid-Route Edit & Delivery:** Switch to **Demo Coordinator**, open **Shelter / Coordinator**, post an urgent request, click **Edit Qty** on a `CLAIMED` request to update bundle count/hub mid-route (`version` conditional check), click **Mark Delivered** (`CLAIMED` → `DELIVERED`), and click **Reset Demo**.
-- [ ] **2:15 – 2:50 | SAM Template, Lambda Handler & Script Proof:** Briefly show `infra/template.yaml` and `backend/handlers/claimRequest.mjs` (`TransactWriteCommand`), then run `node scripts/race-test.mjs` in terminal showing `Parallel response statuses: [ 200, 409 ]` and single stock decrement.
+## 12. Future Scope
+- Live AWS SAM deployment with Cognito JWT Authorizer and AWS WAF rate limiting.
+- Interactive shelter/hub map visualization once map API keys are provisioned.
+- Cold-wave alert notifications via Amazon SNS.
 
 ---
 
-## Submission & Student Verification Reminders
+## Three-Minute Demo Script (Using Actual Working Functionality)
 
-- **Deadline:** Submit repo, writeup, and `< 3:00` demo video before **Sunday, Dec 20, 2026 at midnight IST**.
-- **AWS Builder Center Student Verification (before or after submitting):**
-  1. Go to [https://builder.aws.com](https://builder.aws.com) and sign in with your AWS Builder ID.
-  2. Open your profile / student verification section and complete verification via **SheerID** with your university/college details and school email address.
+- **0:00 – 0:25 | Problem Introduction:** Introduce Blanket Run and explain how volunteers double-claiming pickups on chat/sheets causes wasted winter trips and negative hub stock.
+- **0:25 – 0:55 | Platform Overview:** Open `http://localhost:3000` showing the **`Mock Mode · Atomic Lock (Local)`** badge, the left sidebar navigation (13 pages), 4 Indian winter collection hubs, and the top Login/Register + 1-click **Volunteer / Coordinator / Admin** session bar.
+- **0:55 – 1:35 | Volunteer & Coordinator Workflows:** Show `/shelters` (distance-aware shelter directory), `/inventory` (available vs reserved vs distributed stock), `/donations` (recording incoming bundles), and `/coordinator` (posting a request & editing quantity mid-route).
+- **1:35 – 2:10 | Atomic Pickup Transaction (Two-Tab Race):** Open `http://localhost:3000` in two tabs side by side, click **Claim Pickup** on the same `OPEN` request in both tabs, confirm Tab 1 (`200 OK`, stock decremented) and Tab 2 (`409 Conflict` banner `"Blocked by atomic lock — already claimed by ..."` + `CONFLICT_BLOCKED` in Live Activity Log), then run `node scripts/race-test.mjs` in terminal showing `[200, 409]`.
+- **2:10 – 2:35 | Impact Dashboard:** Open `/analytics` to show real calculated collected, available, reserved, and distributed blankets/jackets, active volunteers, shelters supported, and blocked conflicts.
+- **2:35 – 3:00 | Innovation, Impact & Conclusion:** Show `infra/template.yaml` and `backend/handlers/claimRequest.mjs` (`TransactWriteCommand`), note honest local validation with AWS SAM CLI, and conclude.

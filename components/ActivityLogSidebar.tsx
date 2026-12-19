@@ -2,13 +2,17 @@
 
 import {
   Activity,
+  Building2,
   CheckCircle2,
   ChevronRight,
   Edit3,
+  HeartHandshake,
+  PackagePlus,
   PlusCircle,
   RotateCcw,
   ShieldAlert,
   Truck,
+  Undo2,
   XCircle,
 } from "lucide-react";
 import type { ActivityAction, ActivityLogEntry } from "@/lib/types";
@@ -33,6 +37,11 @@ const ACTION_META: Record<
     icon: Truck,
     badge: "bg-sky-100 text-sky-800",
   },
+  CLAIM_CANCELLED: {
+    label: "Claim Released",
+    icon: Undo2,
+    badge: "bg-orange-100 text-orange-800",
+  },
   CONFLICT_BLOCKED: {
     label: "Conflict Blocked",
     icon: ShieldAlert,
@@ -52,6 +61,26 @@ const ACTION_META: Record<
     label: "Cancelled",
     icon: XCircle,
     badge: "bg-slate-200 text-slate-800",
+  },
+  SHELTER_REGISTERED: {
+    label: "Shelter Added",
+    icon: Building2,
+    badge: "bg-teal-100 text-teal-800",
+  },
+  SHELTER_UPDATED: {
+    label: "Shelter Edited",
+    icon: Building2,
+    badge: "bg-teal-100 text-teal-800",
+  },
+  INVENTORY_ADDED: {
+    label: "Stock Updated",
+    icon: PackagePlus,
+    badge: "bg-cyan-100 text-cyan-800",
+  },
+  DONATION_RECORDED: {
+    label: "Donation In",
+    icon: HeartHandshake,
+    badge: "bg-emerald-100 text-emerald-800",
   },
   SYSTEM_RESET: {
     label: "Seed Reset",
@@ -126,7 +155,9 @@ export function ActivityLogSidebar({
               <div
                 key={entry.id}
                 className={`py-3 ${
-                  isConflict ? "rounded-xl bg-red-50/70 px-2.5 my-1 border border-red-200" : ""
+                  isConflict
+                    ? "my-1 rounded-xl border border-red-200 bg-red-50/70 px-2.5"
+                    : ""
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">

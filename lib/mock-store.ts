@@ -1,17 +1,31 @@
-import { ConflictError, NotFoundError, ValidationError } from "./errors";
+import { computeImpactAnalytics } from "./analytics";
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from "./errors";
 import { createSeedData } from "./seed";
 import type {
   ActivityAction,
   ActivityLogEntry,
+  AdjustInventoryInput,
   AppStateSnapshot,
   CollectionPoint,
   CreateDeliveryInput,
+  CreateShelterInput,
   Delivery,
+  Donation,
+  RecordDonationInput,
+  Shelter,
   UpdateDeliveryInput,
+  UpdateShelterInput,
 } from "./types";
 
 interface MockDatabaseState {
   collectionPoints: CollectionPoint[];
+  shelters: Shelter[];
+  donations: Donation[];
   deliveries: Delivery[];
   activityLog: ActivityLogEntry[];
   idempotencyKeys: Record<string, string>;
@@ -51,18 +65,32 @@ function appendActivity(
     collectionPointId: entry.collectionPointId,
   };
   db.activityLog.unshift(logEntry);
-  if (db.activityLog.length > 100) {
-    db.activityLog.length = 100;
+  if (db.activityLog.length > 200) {
+    db.activityLog.length = 200;
   }
   return logEntry;
 }
 
 export function getMockSnapshot(): AppStateSnapshot {
   const db = getDb();
+  const collectionPoints = clone(db.collectionPoints);
+  const shelters = clone(db.shelters);
+  const donations = clone(db.donations);
+  const deliveries = clone(db.deliveries);
+  const activityLog = clone(db.activityLog);
+
   return {
-    collectionPoints: clone(db.collectionPoints),
-    deliveries: clone(db.deliveries),
-    activityLog: clone(db.activityLog),
+    collectionPoints,
+    shelters,
+    donations,
+    deliveries,
+    activityLog,
+    analytics: computeImpactAnalytics({
+      collectionPoints,
+      deliveries,
+      shelters,
+      activityLog,
+    }),
     mode: "mock",
     syncedAt: new Date().toISOString(),
   };
@@ -75,6 +103,8 @@ export function resetMockStore(wipeLogs = false): AppStateSnapshot {
   const fresh = createSeedData();
   globalThis.__blanketRunMockDb = {
     collectionPoints: fresh.collectionPoints,
+    shelters: fresh.shelters,
+    donations: fresh.donations,
     deliveries: fresh.deliveries,
     activityLog: wipeLogs ? fresh.activityLog : currentLogs,
     idempotencyKeys: {},
@@ -82,7 +112,7 @@ export function resetMockStore(wipeLogs = false): AppStateSnapshot {
   if (!wipeLogs) {
     appendActivity(globalThis.__blanketRunMockDb, {
       action: "SYSTEM_RESET",
-      message: "Hubs and requests restored to seed state (activity log preserved)",
+      message: "Hubs, shelters, donations, and requests restored to seed state",
       actor: "System",
     });
   }
@@ -118,6 +148,12 @@ export function createMockDelivery(input: CreateDeliveryInput): AppStateSnapshot
     );
   }
 
+  const matchedShelter = input.shelterId
+    ? db.shelters.find((s) => s.id === input.shelterId)
+    : db.shelters.find(
+        (s) => s.name.toLowerCase() === shelterName.toLowerCase()
+      );
+
   const now = new Date().toISOString();
   const delivery: Delivery = {
     id: `del-${Date.now().toString().slice(-5)}-${Math.random()
@@ -125,13 +161,16 @@ export function createMockDelivery(input: CreateDeliveryInput): AppStateSnapshot
       .slice(2, 5)}`,
     collectionPointId: cp.id,
     collectionPointName: cp.name,
-    shelterName,
+    shelterId: matchedShelter?.id ?? input.shelterId,
+    shelterName: matchedShelter?.name ?? shelterName,
+    shelterAddress: matchedShelter?.address ?? input.shelterAddress,
     itemType: input.itemType,
     quantity,
     blanketsNeeded: input.itemType === "blankets" ? quantity : 0,
     jacketsNeeded: input.itemType === "jackets" ? quantity : 0,
     volunteerName: "",
     claimedAt: null,
+    deliveredAt: null,
     status: "OPEN",
     version: 1,
     createdAt: now,
@@ -141,7 +180,7 @@ export function createMockDelivery(input: CreateDeliveryInput): AppStateSnapshot
   db.deliveries.unshift(delivery);
   appendActivity(db, {
     action: "REQUEST_POSTED",
-    message: `Urgent request posted: ${quantity} ${input.itemType} from ${cp.name} for ${shelterName}`,
+    message: `Urgent request posted: ${quantity} ${input.itemType} from ${cp.name} for ${delivery.shelterName}`,
     actor: coordinatorName,
     deliveryId: delivery.id,
     collectionPointId: cp.id,
@@ -183,7 +222,6 @@ export function claimMockDelivery(
 
   const now = new Date().toISOString();
 
-  // Atomic Conditional Check #1: status = :open
   if (delivery.status !== "OPEN") {
     const claimedBy = delivery.volunteerName || "another volunteer";
     const msg = `Blocked by atomic lock — already claimed by ${claimedBy}`;
@@ -203,7 +241,6 @@ export function claimMockDelivery(
     });
   }
 
-  // Atomic Conditional Check #2: availableQuantity >= :qty
   const available =
     delivery.itemType === "blankets" ? cp.blanketsAvailable : cp.jacketsAvailable;
 
@@ -254,9 +291,68 @@ export function claimMockDelivery(
   return getMockSnapshot();
 }
 
+export function cancelMockClaim(
+  deliveryId: string,
+  actorNameRaw: string,
+  isPrivileged = false
+): AppStateSnapshot {
+  const db = getDb();
+  const delivery = db.deliveries.find((d) => d.id === deliveryId);
+  if (!delivery) {
+    throw new NotFoundError("Delivery request not found.");
+  }
+
+  if (delivery.status !== "CLAIMED") {
+    throw new ConflictError(
+      `Only CLAIMED pickups can be released (current status: ${delivery.status}).`,
+      getMockSnapshot(),
+      { code: "CLAIM_CANCEL_CONFLICT", claimedBy: delivery.volunteerName || null }
+    );
+  }
+
+  const actorName = actorNameRaw.trim();
+  if (!isPrivileged && delivery.volunteerName !== actorName) {
+    throw new ForbiddenError(
+      `Only ${delivery.volunteerName} or a coordinator can cancel this claim.`
+    );
+  }
+
+  const cp = db.collectionPoints.find((c) => c.id === delivery.collectionPointId);
+  if (!cp) {
+    throw new NotFoundError("Collection point not found.");
+  }
+
+  const now = new Date().toISOString();
+  if (delivery.itemType === "blankets") {
+    cp.blanketsAvailable += delivery.quantity;
+  } else {
+    cp.jacketsAvailable += delivery.quantity;
+  }
+  cp.updatedAt = now;
+
+  const previousVolunteer = delivery.volunteerName;
+  delivery.status = "OPEN";
+  delivery.volunteerName = "";
+  delivery.claimedAt = null;
+  delivery.updatedAt = now;
+  delivery.version = (delivery.version ?? 1) + 1;
+
+  appendActivity(db, {
+    action: "CLAIM_CANCELLED",
+    message: `${actorName || previousVolunteer} released claim on ${delivery.quantity} ${delivery.itemType} for ${delivery.shelterName} (stock refunded to ${cp.name})`,
+    actor: actorName || previousVolunteer,
+    deliveryId: delivery.id,
+    collectionPointId: cp.id,
+    timestamp: now,
+  });
+
+  return getMockSnapshot();
+}
+
 export function markMockDelivered(
   deliveryId: string,
-  claimedByRaw?: string
+  claimedByRaw?: string,
+  isPrivileged = false
 ): AppStateSnapshot {
   const db = getDb();
   const delivery = db.deliveries.find((d) => d.id === deliveryId);
@@ -274,7 +370,11 @@ export function markMockDelivered(
   if (delivery.status !== "CLAIMED") {
     throw new ValidationError("Only claimed pickups can be marked as delivered.");
   }
-  if (claimedByRaw && delivery.volunteerName !== claimedByRaw.trim()) {
+  if (
+    !isPrivileged &&
+    claimedByRaw &&
+    delivery.volunteerName !== claimedByRaw.trim()
+  ) {
     throw new ConflictError(
       `Only claiming volunteer (${delivery.volunteerName}) can mark this delivery as DELIVERED.`,
       getMockSnapshot(),
@@ -284,6 +384,7 @@ export function markMockDelivered(
 
   const now = new Date().toISOString();
   delivery.status = "DELIVERED";
+  delivery.deliveredAt = now;
   delivery.updatedAt = now;
   delivery.version = (delivery.version ?? 1) + 1;
 
@@ -458,6 +559,214 @@ export function cancelMockDelivery(
     actor: actorRaw.trim() || "Shelter Coordinator",
     deliveryId: delivery.id,
     collectionPointId: delivery.collectionPointId,
+  });
+
+  return getMockSnapshot();
+}
+
+export function createMockShelter(
+  input: CreateShelterInput,
+  actor = "Shelter Coordinator"
+): AppStateSnapshot {
+  const db = getDb();
+  const name = input.name.trim();
+  const address = input.address.trim();
+  const area = input.area.trim();
+  const capacity = Number(input.capacity);
+
+  if (!name || name.length < 2) {
+    throw new ValidationError("Shelter name must be at least 2 characters.");
+  }
+  if (!address || address.length < 5) {
+    throw new ValidationError("Shelter street address is required.");
+  }
+  if (!area) {
+    throw new ValidationError("District/area is required.");
+  }
+  if (!Number.isInteger(capacity) || capacity < 1 || capacity > 5000) {
+    throw new ValidationError("Capacity must be an integer between 1 and 5000.");
+  }
+
+  const duplicate = db.shelters.find(
+    (s) => s.name.toLowerCase() === name.toLowerCase()
+  );
+  if (duplicate) {
+    throw new ConflictError(`Shelter '${name}' is already registered.`, getMockSnapshot(), {
+      code: "SHELTER_EXISTS",
+    });
+  }
+
+  const now = new Date().toISOString();
+  const shelter: Shelter = {
+    id: `sh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    name,
+    address,
+    area,
+    capacity,
+    notes: input.notes?.trim() || undefined,
+    lat: input.lat !== undefined && Number.isFinite(input.lat) ? input.lat : undefined,
+    lng: input.lng !== undefined && Number.isFinite(input.lng) ? input.lng : undefined,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  db.shelters.unshift(shelter);
+  appendActivity(db, {
+    action: "SHELTER_REGISTERED",
+    message: `Registered shelter: ${name} (${area}, capacity ${capacity})`,
+    actor,
+    timestamp: now,
+  });
+
+  return getMockSnapshot();
+}
+
+export function updateMockShelter(
+  shelterId: string,
+  input: UpdateShelterInput,
+  actor = "Shelter Coordinator"
+): AppStateSnapshot {
+  const db = getDb();
+  const shelter = db.shelters.find((s) => s.id === shelterId);
+  if (!shelter) {
+    throw new NotFoundError("Shelter not found.");
+  }
+
+  if (input.name !== undefined) {
+    const trimmed = input.name.trim();
+    if (!trimmed) throw new ValidationError("Shelter name cannot be empty.");
+    shelter.name = trimmed;
+  }
+  if (input.address !== undefined) {
+    const trimmed = input.address.trim();
+    if (!trimmed) throw new ValidationError("Shelter address cannot be empty.");
+    shelter.address = trimmed;
+  }
+  if (input.area !== undefined) {
+    const trimmed = input.area.trim();
+    if (!trimmed) throw new ValidationError("Shelter area cannot be empty.");
+    shelter.area = trimmed;
+  }
+  if (input.capacity !== undefined) {
+    const cap = Number(input.capacity);
+    if (!Number.isInteger(cap) || cap < 1 || cap > 5000) {
+      throw new ValidationError("Capacity must be an integer between 1 and 5000.");
+    }
+    shelter.capacity = cap;
+  }
+  if (input.notes !== undefined) {
+    shelter.notes = input.notes.trim() || undefined;
+  }
+  if (input.lat !== undefined && Number.isFinite(input.lat)) {
+    shelter.lat = input.lat;
+  }
+  if (input.lng !== undefined && Number.isFinite(input.lng)) {
+    shelter.lng = input.lng;
+  }
+
+  shelter.updatedAt = new Date().toISOString();
+  appendActivity(db, {
+    action: "SHELTER_UPDATED",
+    message: `Updated shelter details for ${shelter.name}`,
+    actor,
+    timestamp: shelter.updatedAt,
+  });
+
+  return getMockSnapshot();
+}
+
+export function adjustMockInventory(input: AdjustInventoryInput): AppStateSnapshot {
+  const db = getDb();
+  const cp = db.collectionPoints.find((c) => c.id === input.collectionPointId);
+  if (!cp) {
+    throw new NotFoundError("Collection hub not found.");
+  }
+
+  const blanketsDelta = Number(input.blanketsDelta || 0);
+  const jacketsDelta = Number(input.jacketsDelta || 0);
+  if (
+    !Number.isInteger(blanketsDelta) ||
+    !Number.isInteger(jacketsDelta) ||
+    (blanketsDelta === 0 && jacketsDelta === 0)
+  ) {
+    throw new ValidationError(
+      "Specify non-zero integer adjustments for blankets or jackets."
+    );
+  }
+
+  if (cp.blanketsAvailable + blanketsDelta < 0) {
+    throw new ValidationError(
+      `Cannot reduce blankets below 0 at ${cp.name} (available: ${cp.blanketsAvailable}).`
+    );
+  }
+  if (cp.jacketsAvailable + jacketsDelta < 0) {
+    throw new ValidationError(
+      `Cannot reduce jackets below 0 at ${cp.name} (available: ${cp.jacketsAvailable}).`
+    );
+  }
+
+  const now = new Date().toISOString();
+  cp.blanketsAvailable += blanketsDelta;
+  cp.jacketsAvailable += jacketsDelta;
+  cp.updatedAt = now;
+
+  appendActivity(db, {
+    action: "INVENTORY_ADDED",
+    message: `Inventory adjusted at ${cp.name}: ${blanketsDelta >= 0 ? `+${blanketsDelta}` : blanketsDelta} blankets, ${jacketsDelta >= 0 ? `+${jacketsDelta}` : jacketsDelta} jackets${input.reason ? ` (${input.reason})` : ""}`,
+    actor: input.actor || "Shelter Coordinator",
+    collectionPointId: cp.id,
+    timestamp: now,
+  });
+
+  return getMockSnapshot();
+}
+
+export function recordMockDonation(input: RecordDonationInput): AppStateSnapshot {
+  const db = getDb();
+  const cp = db.collectionPoints.find((c) => c.id === input.collectionPointId);
+  if (!cp) {
+    throw new NotFoundError("Collection hub not found.");
+  }
+
+  const donorLabel = input.donorLabel.trim();
+  const quantity = Number(input.quantity);
+  if (!donorLabel) {
+    throw new ValidationError("Donor name or organization is required.");
+  }
+  if (input.itemType !== "blankets" && input.itemType !== "jackets") {
+    throw new ValidationError("Item type must be 'blankets' or 'jackets'.");
+  }
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 2000) {
+    throw new ValidationError("Donation quantity must be an integer between 1 and 2000.");
+  }
+
+  const now = new Date().toISOString();
+  if (input.itemType === "blankets") {
+    cp.blanketsAvailable += quantity;
+  } else {
+    cp.jacketsAvailable += quantity;
+  }
+  cp.updatedAt = now;
+
+  const donation: Donation = {
+    id: `don-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    collectionPointId: cp.id,
+    collectionPointName: cp.name,
+    donorLabel,
+    itemType: input.itemType,
+    quantity,
+    notes: input.notes?.trim() || undefined,
+    recordedBy: input.recordedBy || "Shelter Coordinator",
+    createdAt: now,
+  };
+
+  db.donations.unshift(donation);
+  appendActivity(db, {
+    action: "DONATION_RECORDED",
+    message: `Donation recorded from ${donorLabel}: +${quantity} ${input.itemType} at ${cp.name}`,
+    actor: donation.recordedBy,
+    collectionPointId: cp.id,
+    timestamp: now,
   });
 
   return getMockSnapshot();

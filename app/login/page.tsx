@@ -15,11 +15,10 @@ import {
 } from "lucide-react";
 import {
   buildCognitoHostedUiUrl,
-  createDemoSession,
   isCognitoEnabled,
   loginLocalAccount,
-  saveAuthSession,
   signInWithCognitoPassword,
+  switchDemoRoleOnServer,
   type UserRole,
 } from "@/lib/auth";
 
@@ -55,9 +54,17 @@ export default function LoginPage() {
     }
   };
 
-  const handleDemoQuickSignIn = (role: UserRole) => {
-    saveAuthSession(createDemoSession(role));
-    router.push("/");
+  const handleDemoQuickSignIn = async (role: UserRole) => {
+    setError("");
+    setSubmitting(true);
+    try {
+      await switchDemoRoleOnServer(role);
+      router.push("/");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Demo sign-in failed.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleHostedUi = () => {

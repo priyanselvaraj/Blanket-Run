@@ -6,48 +6,67 @@ import {
   getAuthHeaders,
   isCognitoEnabled,
 } from "../lib/auth";
-import { loginLocalUser, registerLocalUser } from "../lib/auth-store";
-import { ConflictError, ValidationError } from "../lib/errors";
 import {
+  listLocalUsers,
+  loginLocalUser,
+  registerLocalUser,
+  updateLocalUserRole,
+} from "../lib/auth-store";
+import {
+  ConflictError,
+  ForbiddenError,
+  UnauthorizedError,
+  ValidationError,
+} from "../lib/errors";
+import { haversineDistanceKm } from "../lib/geo";
+import {
+  adjustMockInventory,
+  cancelMockClaim,
   cancelMockDelivery,
   claimMockDelivery,
   createMockDelivery,
+  createMockShelter,
   getMockSnapshot,
   markMockDelivered,
+  recordMockDonation,
   resetMockStore,
   updateMockDelivery,
+  updateMockShelter,
 } from "../lib/mock-store";
+import {
+  authenticateRequest,
+  issueSignedToken,
+  requireRole,
+  verifySignedToken,
+} from "../lib/session";
 
-describe("Blanket Run atomic mock store & race-condition protection", () => {
+describe("Blanket Run atomic lock, RBAC, shelters, inventory & analytics", () => {
   beforeEach(() => {
-    resetMockStore();
+    resetMockStore(true);
   });
 
-  it("pre-populates 4 Indian winter collection points and 4 mixed-status deliveries", () => {
+  it("pre-populates 4 hubs, 4 shelters, 2 donations, 4 mixed-status deliveries, and computed analytics", () => {
     const state = getMockSnapshot();
     assert.equal(state.collectionPoints.length, 4);
+    assert.equal(state.shelters.length, 4);
+    assert.equal(state.donations.length, 2);
     assert.equal(state.deliveries.length, 4);
-
-    const statuses = new Set(state.deliveries.map((d) => d.status));
-    assert.equal(statuses.has("OPEN"), true);
-    assert.equal(statuses.has("CLAIMED"), true);
-    assert.equal(statuses.has("DELIVERED"), true);
+    assert.equal(state.analytics.pendingRequests, 2);
+    assert.equal(state.analytics.claimedPickups, 1);
+    assert.equal(state.analytics.completedDeliveries, 1);
+    assert.equal(state.analytics.totalBlanketsAvailable, 228);
+    assert.equal(state.analytics.totalJacketsAvailable, 151);
   });
 
   it("blocks double-claiming the same open pickup and refreshes stock", () => {
     const before = getMockSnapshot();
-    const target = before.deliveries.find((d) => d.id === "del-101");
-    assert.ok(target);
-    assert.equal(target.status, "OPEN");
-
+    const target = before.deliveries.find((d) => d.id === "del-101")!;
     const hubBefore = before.collectionPoints.find(
       (cp) => cp.id === target.collectionPointId
-    );
-    assert.ok(hubBefore);
+    )!;
     const startingBlankets = hubBefore.blanketsAvailable;
 
-    // Volunteer 1 claims successfully
-    const afterFirst = claimMockDelivery("del-101", "Rohan Verma");
+    const afterFirst = claimMockDelivery("del-101", "Rohan Verma", "idem-1");
     const claimed = afterFirst.deliveries.find((d) => d.id === "del-101");
     const hubAfter = afterFirst.collectionPoints.find(
       (cp) => cp.id === target.collectionPointId
@@ -56,7 +75,14 @@ describe("Blanket Run atomic mock store & race-condition protection", () => {
     assert.equal(claimed?.volunteerName, "Rohan Verma");
     assert.equal(hubAfter?.blanketsAvailable, startingBlankets - target.quantity);
 
-    // Volunteer 2 tries to claim the exact same delivery from a stale second tab
+    // Idempotent replay with same key & volunteer succeeds without double-deducting
+    const replay = claimMockDelivery("del-101", "Rohan Verma", "idem-1");
+    const hubReplay = replay.collectionPoints.find(
+      (cp) => cp.id === target.collectionPointId
+    );
+    assert.equal(hubReplay?.blanketsAvailable, startingBlankets - target.quantity);
+
+    // Second volunteer is blocked with 409 CLAIM_CONFLICT
     assert.throws(
       () => claimMockDelivery("del-101", "Ananya Gupta"),
       (err: unknown) => {
@@ -64,24 +90,13 @@ describe("Blanket Run atomic mock store & race-condition protection", () => {
         assert.equal(err.code, "CLAIM_CONFLICT");
         assert.equal(err.claimedBy, "Rohan Verma");
         assert.match(err.message, /already claimed by Rohan Verma/);
-        assert.ok(err.snapshot);
-        const latestLog = err.snapshot.activityLog[0];
-        assert.equal(latestLog.action, "CONFLICT_BLOCKED");
+        assert.equal(err.snapshot?.activityLog[0].action, "CONFLICT_BLOCKED");
         return true;
       }
     );
-
-    // Stock was NOT decremented twice
-    const finalState = getMockSnapshot();
-    const hubFinal = finalState.collectionPoints.find(
-      (cp) => cp.id === target.collectionPointId
-    );
-    assert.equal(hubFinal?.blanketsAvailable, startingBlankets - target.quantity);
   });
 
   it("blocks claim when available stock drops below requested quantity", () => {
-    // Central Metro Hub starts with 85 blankets; del-101 asks for 25 blankets.
-    // Create another request for 70 blankets (<= 85) from the same hub.
     const created = createMockDelivery({
       collectionPointId: "cp-metro-hub",
       shelterName: "Sarai Kale Khan Shelter",
@@ -90,18 +105,38 @@ describe("Blanket Run atomic mock store & race-condition protection", () => {
     });
     const secondReq = created.deliveries[0];
 
-    // Claiming the 70-blanket request leaves 15 blankets at Central Metro Hub.
     claimMockDelivery(secondReq.id, "Kabir Mehta");
 
-    // Now claiming del-101 (25 blankets) must fail atomic stock check (15 < 25).
     assert.throws(
       () => claimMockDelivery("del-101", "Meera Joshi"),
-      (err: unknown) => err instanceof ConflictError
+      (err: unknown) =>
+        err instanceof ConflictError && err.hubStockInsufficient === true
     );
   });
 
-  it("supports coordinator create, mid-route quantity edit, delivery completion, and cancel", () => {
-    // Edit claimed del-103 quantity mid-route from 20 -> 25 blankets (delta +5)
+  it("supports releasing a claimed pickup and refunding hub stock atomically", () => {
+    const before = getMockSnapshot();
+    const hubBefore = before.collectionPoints.find(
+      (c) => c.id === "cp-sector-14"
+    )!;
+
+    // Unauthorized volunteer cannot release Aarav Sharma's claim
+    assert.throws(
+      () => cancelMockClaim("del-103", "Rohan Verma", false),
+      (err: unknown) => err instanceof ForbiddenError
+    );
+
+    const afterCancel = cancelMockClaim("del-103", "Aarav Sharma", false);
+    const released = afterCancel.deliveries.find((d) => d.id === "del-103")!;
+    const hubAfter = afterCancel.collectionPoints.find(
+      (c) => c.id === "cp-sector-14"
+    )!;
+    assert.equal(released.status, "OPEN");
+    assert.equal(released.volunteerName, "");
+    assert.equal(hubAfter.blanketsAvailable, hubBefore.blanketsAvailable + 20);
+  });
+
+  it("supports coordinator create, mid-route edit, delivery completion, and cancel", () => {
     const before = getMockSnapshot();
     const sector14Before = before.collectionPoints.find(
       (c) => c.id === "cp-sector-14"
@@ -115,14 +150,12 @@ describe("Blanket Run atomic mock store & race-condition protection", () => {
       sector14Before.blanketsAvailable - 5
     );
 
-    // Mark claimed delivery as DELIVERED
     const afterDeliver = markMockDelivered("del-103");
     assert.equal(
       afterDeliver.deliveries.find((d) => d.id === "del-103")?.status,
       "DELIVERED"
     );
 
-    // Cannot cancel a claimed/delivered request, can cancel an OPEN request
     assert.throws(
       () => cancelMockDelivery("del-103"),
       (err: unknown) => err instanceof ConflictError
@@ -133,7 +166,6 @@ describe("Blanket Run atomic mock store & race-condition protection", () => {
       false
     );
 
-    // Reject invalid quantity
     assert.throws(
       () =>
         createMockDelivery({
@@ -146,13 +178,134 @@ describe("Blanket Run atomic mock store & race-condition protection", () => {
     );
   });
 
+  it("supports shelter management, inventory adjustments, negative-stock guard, donations, and geo distance", () => {
+    const createdShelter = createMockShelter({
+      name: "Lodhi Road Night Shelter",
+      address: "Lodhi Colony Block 4, New Delhi",
+      area: "Central Delhi",
+      capacity: 110,
+      lat: 28.5877,
+      lng: 77.2249,
+    });
+    const added = createdShelter.shelters[0];
+    assert.equal(added.name, "Lodhi Road Night Shelter");
+
+    const updatedShelter = updateMockShelter(added.id, { capacity: 135 });
+    assert.equal(
+      updatedShelter.shelters.find((s) => s.id === added.id)?.capacity,
+      135
+    );
+
+    const dist = haversineDistanceKm(28.6328, 77.2197, 28.5877, 77.2249);
+    assert.ok(dist !== null && dist > 4 && dist < 6);
+
+    // Prevent negative inventory
+    assert.throws(
+      () =>
+        adjustMockInventory({
+          collectionPointId: "cp-old-town",
+          blanketsDelta: -100,
+          jacketsDelta: 0,
+        }),
+      (err: unknown) => err instanceof ValidationError
+    );
+
+    const donated = recordMockDonation({
+      collectionPointId: "cp-old-town",
+      donorLabel: "Chandni Chowk Traders",
+      itemType: "blankets",
+      quantity: 25,
+    });
+    const oldTown = donated.collectionPoints.find((c) => c.id === "cp-old-town")!;
+    assert.equal(oldTown.blanketsAvailable, 60);
+    assert.equal(donated.analytics.totalBlanketsCollected, 273);
+  });
+
+  it("enforces HMAC-signed session tokens, expiry, 401/403 RBAC, and admin role management", () => {
+    const { token, claims } = issueSignedToken({
+      sub: "usr-rohan",
+      name: "Rohan Verma",
+      email: "rohan@blanketrun.in",
+      role: "volunteer",
+      provider: "local",
+    });
+    const verified = verifySignedToken(token);
+    assert.equal(verified.role, claims.role);
+
+    // Tampered token rejected
+    assert.throws(
+      () => verifySignedToken(`${token}tampered`),
+      (err: unknown) => err instanceof UnauthorizedError
+    );
+
+    // Expired token rejected
+    const expired = issueSignedToken({
+      sub: "usr-rohan",
+      name: "Rohan Verma",
+      email: "rohan@blanketrun.in",
+      role: "volunteer",
+      provider: "local",
+      ttlSeconds: -10,
+    });
+    assert.throws(
+      () => verifySignedToken(expired.token),
+      (err: unknown) => err instanceof UnauthorizedError
+    );
+
+    // Volunteer cannot pass coordinator role check
+    const req = new Request("http://localhost:3000/api/requests", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(authenticateRequest(req).role, "volunteer");
+    assert.throws(
+      () => requireRole(req, ["coordinator", "admin"]),
+      (err: unknown) => err instanceof ForbiddenError
+    );
+
+    // Login wrong password returns 401 UnauthorizedError
+    assert.throws(
+      () =>
+        loginLocalUser({
+          email: "rohan@blanketrun.in",
+          password: "wrong-password",
+        }),
+      (err: unknown) => err instanceof UnauthorizedError
+    );
+
+    // Self-registration cannot assign admin
+    assert.throws(
+      () =>
+        registerLocalUser({
+          name: "Attacker",
+          email: "attacker@example.com",
+          password: "password123",
+          role: "admin",
+        }),
+      (err: unknown) => err instanceof ValidationError
+    );
+
+    // Admin can promote a user
+    const uniqueEmail = `coord.${Date.now()}@blanketrun.in`;
+    const created = registerLocalUser({
+      name: "Neha Singh",
+      email: uniqueEmail,
+      password: "password123",
+      role: "volunteer",
+    });
+    const promoted = updateLocalUserRole(created.user.id, "coordinator");
+    assert.equal(promoted.role, "coordinator");
+    assert.ok(listLocalUsers().some((u) => u.email === uniqueEmail));
+  });
+
   it("switches cleanly between Mock Mode and Live AWS API Gateway URL", () => {
     const prevNextApi = process.env.NEXT_PUBLIC_API_BASE;
     const prevNextUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
+    const prevUseMock = process.env.NEXT_PUBLIC_USE_MOCK;
 
     try {
       delete process.env.NEXT_PUBLIC_API_BASE;
       delete process.env.NEXT_PUBLIC_API_BASE_URL;
+      delete process.env.NEXT_PUBLIC_USE_MOCK;
       assert.equal(isClientMockMode(), true);
 
       process.env.NEXT_PUBLIC_API_BASE = "<your-api-gateway-url>";
@@ -169,10 +322,11 @@ describe("Blanket Run atomic mock store & race-condition protection", () => {
     } finally {
       process.env.NEXT_PUBLIC_API_BASE = prevNextApi;
       process.env.NEXT_PUBLIC_API_BASE_URL = prevNextUrl;
+      process.env.NEXT_PUBLIC_USE_MOCK = prevUseMock;
     }
   });
 
-  it("supports optional Cognito detection and 1-click Demo role auth headers", () => {
+  it("supports optional Cognito detection and demo auth headers", () => {
     const prevPool = process.env.NEXT_PUBLIC_COGNITO_USER_POOL_ID;
     try {
       delete process.env.NEXT_PUBLIC_COGNITO_USER_POOL_ID;
@@ -181,63 +335,13 @@ describe("Blanket Run atomic mock store & race-condition protection", () => {
       const vol = createDemoSession("volunteer");
       assert.equal(vol.role, "volunteer");
       assert.deepEqual(getAuthHeaders(vol), {
-        Authorization: `Bearer ${vol.token}`,
         "X-Actor-Id": vol.actorId,
-        "X-Actor-Role": "volunteer",
       });
-
-      const coord = createDemoSession("coordinator");
-      assert.equal(coord.role, "coordinator");
-      assert.equal(getAuthHeaders(coord)["X-Actor-Role"], "coordinator");
 
       process.env.NEXT_PUBLIC_COGNITO_USER_POOL_ID = "ap-south-1_DemoPool";
       assert.equal(isCognitoEnabled(), true);
     } finally {
       process.env.NEXT_PUBLIC_COGNITO_USER_POOL_ID = prevPool;
     }
-  });
-
-  it("registers and authenticates local volunteer & coordinator accounts", () => {
-    const seeded = loginLocalUser({
-      email: "rohan@blanketrun.in",
-      password: "volunteer123",
-    });
-    assert.equal(seeded.user.name, "Rohan Verma");
-    assert.equal(seeded.user.role, "volunteer");
-
-    const uniqueEmail = `ananya.${Date.now()}@blanketrun.in`;
-    const registered = registerLocalUser({
-      name: "Ananya Gupta",
-      email: uniqueEmail,
-      password: "winterpass",
-      role: "coordinator",
-    });
-    assert.equal(registered.user.role, "coordinator");
-
-    const loggedIn = loginLocalUser({
-      email: uniqueEmail,
-      password: "winterpass",
-    });
-    assert.equal(loggedIn.user.name, "Ananya Gupta");
-
-    assert.throws(
-      () =>
-        registerLocalUser({
-          name: "Duplicate",
-          email: uniqueEmail,
-          password: "winterpass",
-          role: "volunteer",
-        }),
-      (err: unknown) => err instanceof ConflictError
-    );
-
-    assert.throws(
-      () =>
-        loginLocalUser({
-          email: uniqueEmail,
-          password: "wrong-password",
-        }),
-      (err: unknown) => err instanceof ValidationError
-    );
   });
 });

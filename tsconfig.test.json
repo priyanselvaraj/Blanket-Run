@@ -9,7 +9,11 @@
   "include": [
     "lib/types.ts",
     "lib/errors.ts",
+    "lib/logger.ts",
+    "lib/geo.ts",
+    "lib/analytics.ts",
     "lib/seed.ts",
+    "lib/session.ts",
     "lib/mock-store.ts",
     "lib/auth-store.ts",
     "lib/auth.ts",

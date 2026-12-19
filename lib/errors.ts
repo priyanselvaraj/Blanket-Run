@@ -40,6 +40,26 @@ export class ValidationError extends Error {
   }
 }
 
+export class UnauthorizedError extends Error {
+  readonly statusCode = 401;
+  readonly code = "UNAUTHORIZED";
+
+  constructor(message = "Authentication required.") {
+    super(message);
+    this.name = "UnauthorizedError";
+  }
+}
+
+export class ForbiddenError extends Error {
+  readonly statusCode = 403;
+  readonly code = "FORBIDDEN";
+
+  constructor(message = "Insufficient permissions for this action.") {
+    super(message);
+    this.name = "ForbiddenError";
+  }
+}
+
 export class NotFoundError extends Error {
   readonly statusCode = 404;
   readonly code = "NOT_FOUND";
@@ -47,5 +67,25 @@ export class NotFoundError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "NotFoundError";
+  }
+}
+
+export class RateLimitError extends Error {
+  readonly statusCode = 429;
+  readonly code = "RATE_LIMITED";
+
+  constructor(message = "Too many requests. Please wait a moment and try again.") {
+    super(message);
+    this.name = "RateLimitError";
+  }
+}
+
+export class ConfigError extends Error {
+  readonly statusCode = 503;
+  readonly code = "AWS_CONFIG_ERROR";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
   }
 }

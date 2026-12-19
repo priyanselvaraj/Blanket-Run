@@ -40,7 +40,17 @@ export const handler = withCors(async (event) => {
   const pathReqId = event?.pathParameters?.reqId;
   const actorCtx = getActorContext(event);
 
-  if (actorCtx.role === "volunteer") {
+  if (process.env.REQUIRE_VERIFIED_AUTH === "true") {
+    if (!actorCtx.verified) {
+      return json(401, { error: "Authentication required." });
+    }
+    if (actorCtx.role !== "coordinator" && actorCtx.role !== "admin") {
+      return json(403, {
+        error: "COORDINATOR_ROLE_REQUIRED",
+        message: "Coordinator or Admin role required to create, edit, or cancel requests.",
+      });
+    }
+  } else if (actorCtx.verified && actorCtx.role === "volunteer") {
     return json(403, {
       error: "COORDINATOR_ROLE_REQUIRED",
       message: "Switch to Coordinator role to create, edit, or cancel requests.",

@@ -50,7 +50,6 @@ Resources:
           - Authorization
           - X-Idempotency-Key
           - X-Actor-Id
-          - X-Actor-Role
 
   BlanketRunTable:
     Type: AWS::DynamoDB::Table
@@ -179,6 +178,70 @@ Resources:
           Properties:
             ApiId: !Ref BlanketRunHttpApi
             Path: /requests/{reqId}/deliver
+            Method: POST
+
+  CancelClaimFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: handlers/cancelClaim.handler
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+              Resource:
+                - !GetAtt BlanketRunTable.Arn
+      Events:
+        CancelClaim:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /requests/{reqId}/cancel-claim
+            Method: POST
+
+  ManageResourcesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: handlers/manageResources.handler
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+              Resource:
+                - !GetAtt BlanketRunTable.Arn
+      Events:
+        CreateShelter:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /shelters
+            Method: POST
+        UpdateShelter:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /shelters/{id}
+            Method: PATCH
+        AdjustInventory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /inventory
+            Method: POST
+        RecordDonation:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations
             Method: POST
 
   ResetStateFunction:

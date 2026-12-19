@@ -1,7 +1,13 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { ConflictError, ValidationError } from "./errors";
+import {
+  ConflictError,
+  NotFoundError,
+  UnauthorizedError,
+  ValidationError,
+} from "./errors";
+import { issueSignedToken, type SessionRole } from "./session";
 
-export type AuthUserRole = "volunteer" | "coordinator";
+export type AuthUserRole = SessionRole;
 
 export interface StoredUser {
   id: string;
@@ -30,7 +36,11 @@ function hashPassword(password: string, salt: string): string {
   return scryptSync(password, salt, 64).toString("hex");
 }
 
-function verifyPassword(password: string, salt: string, expectedHex: string): boolean {
+function verifyPassword(
+  password: string,
+  salt: string,
+  expectedHex: string
+): boolean {
   const derived = scryptSync(password, salt, 64);
   const expected = Buffer.from(expectedHex, "hex");
   if (derived.length !== expected.length) return false;
@@ -73,8 +83,16 @@ function getUserMap(): Map<string, StoredUser> {
       "coordinator123",
       "coordinator"
     );
+    const admin = makeSeedUser(
+      "usr-admin",
+      "Vikram Rao",
+      "admin@blanketrun.in",
+      "admin1234",
+      "admin"
+    );
     map.set(rohan.email, rohan);
     map.set(meera.email, meera);
+    map.set(admin.email, admin);
     globalThis.__blanketRunUsers = map;
   }
   return globalThis.__blanketRunUsers;
@@ -90,10 +108,6 @@ function toPublicUser(user: StoredUser): PublicUser {
   };
 }
 
-function createSessionToken(user: StoredUser): string {
-  return `local-${user.role}:${user.id}:${Buffer.from(user.email).toString("base64url")}`;
-}
-
 export function registerLocalUser(input: {
   name: string;
   email: string;
@@ -105,29 +119,36 @@ export function registerLocalUser(input: {
   const password = input.password;
   const role = input.role;
 
-  if (!name || name.length < 2) {
-    throw new ValidationError("Full name must be at least 2 characters.");
+  if (!name || name.length < 2 || name.length > 80) {
+    throw new ValidationError("Full name must be between 2 and 80 characters.");
   }
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new ValidationError("Please enter a valid email address.");
   }
-  if (!password || password.length < 6) {
-    throw new ValidationError("Password must be at least 6 characters.");
+  if (!password || password.length < 6 || password.length > 128) {
+    throw new ValidationError("Password must be between 6 and 128 characters.");
   }
+  // Security: public registration may never self-assign ADMIN
   if (role !== "volunteer" && role !== "coordinator") {
-    throw new ValidationError("Role must be 'volunteer' or 'coordinator'.");
+    throw new ValidationError(
+      "Self-registration supports 'volunteer' or 'coordinator' roles only."
+    );
   }
 
   const users = getUserMap();
   if (users.has(email)) {
-    throw new ConflictError("An account with this email already exists.", undefined, {
-      code: "EMAIL_EXISTS",
-    });
+    throw new ConflictError(
+      "An account with this email already exists.",
+      undefined,
+      { code: "EMAIL_EXISTS" }
+    );
   }
 
   const salt = randomBytes(16).toString("hex");
   const user: StoredUser = {
-    id: `usr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `usr-${Date.now().toString(36)}-${Math.random()
+      .toString(36)
+      .slice(2, 6)}`,
     name,
     email,
     role,
@@ -137,9 +158,17 @@ export function registerLocalUser(input: {
   };
 
   users.set(email, user);
+  const { token } = issueSignedToken({
+    sub: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    provider: "local",
+  });
+
   return {
     user: toPublicUser(user),
-    token: createSessionToken(user),
+    token,
   };
 }
 
@@ -157,11 +186,84 @@ export function loginLocalUser(input: {
   const users = getUserMap();
   const user = users.get(email);
   if (!user || !verifyPassword(password, user.salt, user.passwordHash)) {
-    throw new ValidationError("Invalid email or password.");
+    throw new UnauthorizedError("Invalid email or password.");
   }
+
+  const { token } = issueSignedToken({
+    sub: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    provider: "local",
+  });
 
   return {
     user: toPublicUser(user),
-    token: createSessionToken(user),
+    token,
   };
+}
+
+export function issueDemoUserSession(
+  role: AuthUserRole,
+  customName?: string
+): { user: PublicUser; token: string } {
+  const defaults: Record<AuthUserRole, { id: string; name: string; email: string }> = {
+    volunteer: {
+      id: "usr-rohan",
+      name: "Rohan Verma",
+      email: "rohan@blanketrun.in",
+    },
+    coordinator: {
+      id: "usr-meera",
+      name: "Meera Nair",
+      email: "meera@blanketrun.in",
+    },
+    admin: {
+      id: "usr-admin",
+      name: "Vikram Rao",
+      email: "admin@blanketrun.in",
+    },
+  };
+
+  const base = defaults[role] ?? defaults.volunteer;
+  const name = (customName || "").trim() || base.name;
+  const { token } = issueSignedToken({
+    sub: base.id,
+    name,
+    email: base.email,
+    role,
+    provider: "demo",
+  });
+
+  return {
+    user: {
+      id: base.id,
+      name,
+      email: base.email,
+      role,
+      createdAt: new Date().toISOString(),
+    },
+    token,
+  };
+}
+
+export function listLocalUsers(): PublicUser[] {
+  return Array.from(getUserMap().values()).map(toPublicUser);
+}
+
+export function updateLocalUserRole(
+  userId: string,
+  role: AuthUserRole
+): PublicUser {
+  if (role !== "volunteer" && role !== "coordinator" && role !== "admin") {
+    throw new ValidationError("Role must be volunteer, coordinator, or admin.");
+  }
+  const users = getUserMap();
+  for (const user of users.values()) {
+    if (user.id === userId) {
+      user.role = role;
+      return toPublicUser(user);
+    }
+  }
+  throw new NotFoundError("User not found.");
 }

@@ -1,31 +1,25 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-response";
+import { requireRole } from "@/lib/session";
 import { createDeliveryRequest, updateDeliveryRequest } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   try {
-    const roleHeader = (request.headers.get("x-actor-role") || "").toLowerCase();
-    if (roleHeader === "volunteer") {
-      return NextResponse.json(
-        {
-          error: "COORDINATOR_ROLE_REQUIRED",
-          message:
-            "Switch to Coordinator role to create or edit shelter requests.",
-        },
-        { status: 403 }
-      );
-    }
-    const actorHeader = request.headers.get("x-actor-id") || undefined;
+    const claims = requireRole(request, ["coordinator", "admin"]);
     const body = await request.json();
     const reqId = (body.reqId || body.id || "").toString().trim();
 
     if (reqId) {
       const blanketsNeeded =
-        body.blanketsNeeded !== undefined ? Number(body.blanketsNeeded) : undefined;
+        body.blanketsNeeded !== undefined
+          ? Number(body.blanketsNeeded)
+          : undefined;
       const jacketsNeeded =
-        body.jacketsNeeded !== undefined ? Number(body.jacketsNeeded) : undefined;
+        body.jacketsNeeded !== undefined
+          ? Number(body.jacketsNeeded)
+          : undefined;
       const derivedQty =
         body.quantity !== undefined
           ? Number(body.quantity)
@@ -36,7 +30,7 @@ export async function POST(request: Request) {
         collectionPointId: body.hubId || body.collectionPointId,
         shelterName: body.shelterName,
         version: body.version !== undefined ? Number(body.version) : undefined,
-        actor: body.actor || body.coordinatorName || actorHeader,
+        actor: claims.name,
       });
       return NextResponse.json(state);
     }
@@ -50,13 +44,14 @@ export async function POST(request: Request) {
 
     const state = await createDeliveryRequest({
       collectionPointId: String(body.hubId || body.collectionPointId || ""),
+      shelterId: body.shelterId ? String(body.shelterId) : undefined,
       shelterName: String(body.shelterName || ""),
+      shelterAddress: body.shelterAddress
+        ? String(body.shelterAddress)
+        : undefined,
       itemType,
       quantity,
-      coordinatorName:
-        body.coordinatorName || actorHeader
-          ? String(body.coordinatorName || actorHeader)
-          : undefined,
+      coordinatorName: claims.name,
     });
     return NextResponse.json(state, { status: 201 });
   } catch (error) {

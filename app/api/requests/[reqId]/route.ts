@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-response";
+import { requireRole } from "@/lib/session";
 import { cancelDeliveryRequest } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
@@ -9,23 +10,9 @@ export async function DELETE(
   context: { params: Promise<{ reqId: string }> }
 ) {
   try {
-    const roleHeader = (request.headers.get("x-actor-role") || "").toLowerCase();
-    if (roleHeader === "volunteer") {
-      return NextResponse.json(
-        {
-          error: "COORDINATOR_ROLE_REQUIRED",
-          message: "Switch to Coordinator role to cancel shelter requests.",
-        },
-        { status: 403 }
-      );
-    }
+    const claims = requireRole(request, ["coordinator", "admin"]);
     const { reqId } = await context.params;
-    const url = new URL(request.url);
-    const actor =
-      url.searchParams.get("actor") ??
-      request.headers.get("x-actor-id") ??
-      undefined;
-    const state = await cancelDeliveryRequest(reqId, actor);
+    const state = await cancelDeliveryRequest(reqId, claims.name);
     return NextResponse.json(state);
   } catch (error) {
     return handleApiError(error);
